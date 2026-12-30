@@ -92,7 +92,7 @@ const ENTRIES = [
   },
 ]
 
-test('renderToolDoc / renderToolsIndex 包含哈希标记、字段与分类链接', () => {
+test('renderToolDoc / renderToolsIndex 包含哈希标记、字段与分类链接（根文档即总览）', () => {
   assert.equal(toolDocName('工具/斜杠'), '工具／斜杠')
   assert.equal(toolDocHpath(ENTRIES[1]), `${SIYUAN_TOOLS_ROOT}/本地软件/工具／斜杠`)
   const doc = renderToolDoc(ENTRIES[0])
@@ -116,7 +116,8 @@ test('planSiyuanToolDocs / applySiyuanToolDocs 创建分类、工具文档与总
   assert.equal(plan1.hasChanges, true)
   assert.equal(plan1.toolActions.filter((item) => item.action === 'create').length, 2)
   assert.deepEqual(plan1.categoryActions.map((item) => item.category).sort(), ['命令行', '本地软件'].sort())
-  assert.equal(plan1.index.action, 'create')
+  assert.equal(SIYUAN_TOOL_INDEX_HPATH, SIYUAN_TOOLS_ROOT)
+  assert.equal(plan1.index.action, 'update')
 
   const dshHome = mkdtempSync(path.join(os.tmpdir(), 'hunyi-siyuan-tools-'))
   const now = new Date('2026-12-31T00:00:00.000Z')
@@ -124,7 +125,7 @@ test('planSiyuanToolDocs / applySiyuanToolDocs 创建分类、工具文档与总
   assert.equal(applied.changed, true)
   assert.equal(applied.categoryCreated.length, 2)
   assert.equal(applied.created.length, 2)
-  assert.equal(applied.indexAction, 'create')
+  assert.equal(applied.indexAction, 'update')
   assert.ok(mock.docs.has(`${SIYUAN_TOOLS_ROOT}/命令行/工具A`))
   assert.ok(mock.docs.has(`${SIYUAN_TOOLS_ROOT}/本地软件/工具／斜杠`))
   assert.ok(mock.docs.has(SIYUAN_TOOL_INDEX_HPATH))

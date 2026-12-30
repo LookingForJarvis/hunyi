@@ -3,7 +3,7 @@
  * - 固定目录：/概念笔记(N)/工具
  * - 分类子目录：本地软件 / 命令行 / MCP 服务 / Agent Skill / SiYuan 插件 / 在线服务 / 模型与 API
  * - 每个工具一篇结构化文档（由 hunyi/tools 生成，带内容哈希，幂等更新）
- * - 根目录《工具总览（浑仪）》按分类汇总全部工具
+ * - 根文档《工具》本身即总览，按分类汇总全部工具
  * 只写这些由浑仪管理的文档；不触碰思源中的其他笔记。
  */
 import { createHash } from 'node:crypto'
@@ -19,7 +19,7 @@ export class SiyuanToolsError extends Error {
 }
 
 export const SIYUAN_TOOLS_ROOT = '/概念笔记(N)/工具'
-export const SIYUAN_TOOL_INDEX_HPATH = '/概念笔记(N)/工具/工具总览（浑仪）'
+export const SIYUAN_TOOL_INDEX_HPATH = SIYUAN_TOOLS_ROOT
 export const SIYUAN_TOOL_CATEGORIES = Object.freeze([
   '本地软件',
   '命令行',
@@ -85,7 +85,7 @@ function orderedCategories(entries) {
 export function renderCategoryIntro(category) {
   return `本目录收录「${category}」类工具。
 
-> 分类目录由浑仪工具管理维护；每个工具的详细文档见本目录下的工具页，完整列表见 [工具总览（浑仪）](${SIYUAN_TOOL_INDEX_HPATH})。
+> 分类目录由浑仪工具管理维护；每个工具的详细文档见本目录下的工具页，完整列表见根文档《工具》总览。
 `
 }
 
@@ -116,8 +116,9 @@ function escapeCell(value) {
 export function renderToolsIndex(entries, docMap = new Map()) {
   const ordered = orderedCategories(entries)
   const bodyLines = [
-    '> 本页由浑仪工具管理从 MemPalace `hunyi/tools` 自动生成；固定目录为 `/概念笔记(N)/工具`。',
+    '> 本页由浑仪工具管理从 MemPalace `hunyi/tools` 自动生成；固定目录为 `/概念笔记(N)/工具`，根文档即工具总览。',
     '> 更新工具请修改 `hunyi/tools` 后运行 `hunyi sync siyuan --only tools` 回写；请勿直接手改本页的结构化内容。',
+    '> 分类目录只收录镜像工具；历史旧表与未纳入工具管理的旧笔记见 `旧稿与归档`。',
     '',
     `共 ${entries.length} 个工具，按分类列出：`,
     '',
@@ -348,7 +349,7 @@ export async function applySiyuanToolDocs(client, plan, options = {}) {
     indexId = existingIndex.id
     const current = await readKramdown(client, indexId)
     if (extractToolMarker(current, 'index') !== expectedHashFromMarkdown(indexMarkdown, 'index')) {
-      indexBackup = writeDocBackup(dshHome, '工具总览（浑仪）', current, now)
+      indexBackup = writeDocBackup(dshHome, '工具根文档总览', current, now)
       if (indexBackup) backups.push(indexBackup)
       await client.post('/api/block/updateBlock', {
         id: indexId,

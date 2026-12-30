@@ -89,7 +89,7 @@ function createMockServer({ workspace }) {
     },
     'doc-tools': {
       id: 'doc-tools',
-      hpath: '/概念笔记(N)/工具/个人工具总管',
+      hpath: '/概念笔记(N)/工具/旧稿与归档/个人工具总管',
       content: '个人工具总管',
       kramdown: '<div data-type="NodeAttributeView" data-av-id="av-e2e"></div>\n',
     },
@@ -206,7 +206,7 @@ function createMockServer({ workspace }) {
       }
       if (url.pathname === '/api/query/sql') {
         const stmt = body.stmt || ''
-        if (stmt.includes("hpath = '/概念笔记(N)/工具/个人工具总管'")) {
+        if (stmt.includes("hpath = '/概念笔记(N)/工具/旧稿与归档/个人工具总管'")) {
           return json({ code: 0, msg: '', data: [docs['doc-tools']] })
         }
         if (stmt.includes('hpath LIKE')) {
@@ -243,8 +243,10 @@ function createMockServer({ workspace }) {
         return json({ code: 0, msg: '', data: id })
       }
       if (url.pathname === '/api/block/updateBlock') {
-        const doc = [...toolDocs.values()].find((item) => item.id === body.id)
-        if (doc) doc.kramdown = body.data || ''
+        const dynamic = [...toolDocs.values()].find((item) => item.id === body.id)
+        if (dynamic) dynamic.kramdown = body.data || ''
+        const staticDoc = Object.values(docs).find((item) => item.id === body.id)
+        if (staticDoc) staticDoc.kramdown = body.data || ''
         return json({ code: 0, msg: '', data: null })
       }
       if (url.pathname === '/api/setting/patch') {
