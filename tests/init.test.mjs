@@ -4,7 +4,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { inspectHunyiKeys, planSeedChanges, runInit } from '../dsh-hunyi/src/init.js'
-import { loadSeeds, normalizeLogicalKey, SEED_KEYS } from '../dsh-hunyi/src/seeds.js'
+import {
+  loadSeeds,
+  logicalKeyFromPreview,
+  normalizeLogicalKey,
+  resolveDrawerKey,
+  SEED_KEYS,
+} from '../dsh-hunyi/src/seeds.js'
 import { createMockHub, sink } from './helpers/mock-hub.mjs'
 
 test('种子定义齐全、顺序从 core 开始且内容非空', () => {
@@ -52,6 +58,37 @@ test('inspectHunyiKeys 归一化旧 core 别名并规划只补缺失 key', async
   assert.equal(plan.missing.length, 6)
   assert.ok(!plan.missing.some((seed) => seed.key === 'hunyi/core'))
   assert.ok(!plan.missing.some((seed) => seed.key === 'hunyi/tools'))
+})
+
+test('MemPalace 把 source_file 存为 basename 时仍能从正文识别逻辑 key', async () => {
+  const hub = createMockHub({
+    initialDrawers: [
+      {
+        sourceFile: 'personal-toolbox',
+        room: 'technical',
+        content: '# 浑仪 · 共享 Skill：personal-toolbox\n\n> 逻辑 key：`hunyi/skills/personal-toolbox` · v0.1',
+      },
+    ],
+  })
+  assert.equal(
+    logicalKeyFromPreview('# 浑仪 · 共享 Skill：personal-toolbox\n\n> 逻辑 key：`hunyi/skills/personal-toolbox` · v0.1'),
+    'hunyi/skills/personal-toolbox',
+  )
+  assert.equal(
+    resolveDrawerKey({ content_preview: '# 浑仪\n\n> 逻辑 key：`hunyi/projects`', metadata: { source_file: 'projects' } }),
+    'hunyi/projects',
+  )
+  const client = {
+    async callTool(name, args) {
+      const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })
+      const response = await hub.fetchImpl('http://127.0.0.1:8765/mcp', { method: 'POST', body })
+      return (await response.json()).result
+    },
+  }
+  const inspection = await inspectHunyiKeys(client)
+  assert.equal(inspection.existing.get('hunyi/skills/personal-toolbox')?.length, 1)
+  const plan = planSeedChanges(inspection, loadSeeds())
+  assert.ok(!plan.missing.some((seed) => seed.key === 'hunyi/skills/personal-toolbox'))
 })
 
 test('runInit 只写入缺失 key，保留已有数据并读回校验', async () => {

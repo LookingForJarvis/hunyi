@@ -41,6 +41,10 @@ export function loadSeeds() {
   })
 }
 
+const SEED_BASENAME_ALIASES = new Map(
+  SEED_DEFINITIONS.map((item) => [item.key.split('/').pop(), item.key]),
+)
+
 /**
  * 把 MemPalace 的 source_file 归一化为逻辑 key。
  * 旧 `core` 是 `hunyi/core` 的别名；其他只接受 `hunyi/...`。
@@ -51,5 +55,37 @@ export function normalizeLogicalKey(sourceFile) {
   if (!value) return null
   if (value === 'core') return 'hunyi/core'
   if (/^hunyi\/[A-Za-z0-9_./-]+$/.test(value)) return value
+  return null
+}
+
+/**
+ * 从种子正文头部提取逻辑 key：`> 逻辑 key：`hunyi/projects``。
+ */
+export function logicalKeyFromPreview(preview) {
+  if (typeof preview !== 'string') return null
+  const match = /逻辑 key[：:]\s*`(hunyi\/[A-Za-z0-9_./-]+)`/.exec(preview)
+  return match ? match[1] : null
+}
+
+/**
+ * 解析一条抽屉对应的逻辑 key。
+ * MemPalace 会把 source_file 存成 basename（例如 `personal-toolbox`），因此依次：
+ * 1. 正文/预览中的显式 `逻辑 key：...`
+ * 2. `source_file` 归一化（`core` 或 `hunyi/...`）
+ * 3. 已知种子的 basename 别名（要求正文带 `# 浑仪` 标记，避免误认旧素材）
+ */
+export function resolveDrawerKey(drawer) {
+  const preview = typeof drawer?.content_preview === 'string' ? drawer.content_preview : ''
+  const fromPreview = logicalKeyFromPreview(preview)
+  if (fromPreview) return fromPreview
+
+  const sourceFile = drawer?.metadata?.source_file
+  const normalized = normalizeLogicalKey(sourceFile)
+  if (normalized) return normalized
+
+  const base = typeof sourceFile === 'string' ? sourceFile.trim() : ''
+  if (base && /# 浑仪/.test(preview) && SEED_BASENAME_ALIASES.has(base)) {
+    return SEED_BASENAME_ALIASES.get(base)
+  }
   return null
 }

@@ -7,7 +7,7 @@ import path from 'node:path'
 import { confirmAction } from './confirm.js'
 import { checkHubHealth, createHubClient, toolResultText } from './hub.js'
 import { hunyiStateDir, hubUrls, resolveDshHome } from './paths.js'
-import { loadSeeds, normalizeLogicalKey } from './seeds.js'
+import { loadSeeds, resolveDrawerKey } from './seeds.js'
 
 export class InitError extends Error {
   constructor(message, options = {}) {
@@ -64,7 +64,7 @@ export async function inspectHunyiKeys(client) {
   const unmapped = []
   for (const drawer of pages) {
     const sourceFile = drawer?.metadata?.source_file
-    const key = normalizeLogicalKey(sourceFile)
+    const key = resolveDrawerKey(drawer)
     const record = {
       key,
       drawerId: drawer.drawer_id || null,
