@@ -11,13 +11,45 @@ coverage/
 # Local environment and secrets
 .env
 .env.*
+.npmrc
+.pypirc
+.netrc
+.git-credentials
+.sensitive-words
 *.pem
 *.key
+*.p12
+*.pfx
+*.ppk
+id_rsa*
+id_ed25519*
+credentials*
+secrets*
 
-# Logs and local data
+# Logs, audit trails and local data
 *.log
 logs/
+*.jsonl
+*.ndjson
+*.har
+audit/
 .hunyi/
+.dsh/
+.mempalace/
+palace/
+
+# Local databases
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
+
+# Caches and temporary files
+.cache/
+*.tmp
 
 # OS / editor
 .DS_Store
