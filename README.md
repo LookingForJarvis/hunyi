@@ -160,7 +160,7 @@ OpenCode 适配维护三部分：
 ./bin/hunyi doctor --probe                     # 可粘贴到新会话的验证用例
 ```
 
-- 看板默认输出 `$DSH_HOME/hunyi/state/dashboard.html`；`summary.json` 支持 `summaryDurationMs`、`summary`、`highlights`、`focus`、`risks`、`model`，页面显示“看板加载时间 = 大模型总结 + 程序执行”。
+- 看板默认输出 `$DSH_HOME/hunyi/state/dashboard.html`；`summary.json` 支持 `summaryDurationMs`、`summary`、`highlights`、`focus`、`risks`、`model`、`generatedAt`，页面显示“看板加载时间 = 大模型总结 + 程序执行”。未指定 `--summary` 时自动读取 `$DSH_HOME/hunyi/state/dashboard-summary.json`（`--no-summary` 可忽略）；默认总结损坏时仅警告并降级为纯程序渲染。
 - 定时任务目前在 macOS 上使用 LaunchAgent；`review` 任务自动执行确定性审计摘要，不自动写周回顾结论。
 
 ## 使用方式

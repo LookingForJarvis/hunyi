@@ -126,7 +126,7 @@ dsh plugin --profile desktop remove dsh-hunyi
 ./bin/hunyi doctor --probe                     # 新会话验证用例
 ```
 
-- 看板输出默认 `$DSH_HOME/hunyi/state/dashboard.html`，不修改 MemPalace；`--summary` 支持 `summaryDurationMs` / `summary` / `highlights` / `focus` / `risks` / `model`。
+- 看板输出默认 `$DSH_HOME/hunyi/state/dashboard.html`，不修改 MemPalace；`--summary` 支持 `summaryDurationMs` / `summary` / `highlights` / `focus` / `risks` / `model` / `generatedAt`；未指定时自动读取 `$DSH_HOME/hunyi/state/dashboard-summary.json`，`--no-summary` 可忽略。
 - `schedule` 目前仅支持 macOS LaunchAgent。
 
 插件包自带的 `cordis.patch.yml` 会装配两行，因此标准安装命令本身就是完整安装过程：

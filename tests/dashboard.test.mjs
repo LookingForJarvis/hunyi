@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -178,4 +178,42 @@ test('runDashboard 生成 HTML、结构化快照并支持 summary 文件', async
     () => runDashboard({ env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, stdout: sink(), summaryFile: path.join(fx.root, 'missing.json') }),
     /总结文件不存在/,
   )
+
+  // 默认自动读取 $DSH_HOME/hunyi/state/dashboard-summary.json
+  const defaultSummary = path.join(fx.dshHome, 'hunyi', 'state', 'dashboard-summary.json')
+  mkdirSync(path.dirname(defaultSummary), { recursive: true })
+  writeFileSync(defaultSummary, JSON.stringify({
+    summaryDurationMs: 321,
+    summary: '默认看板总结',
+    highlights: ['默认要点'],
+    model: 'mock-default',
+    generatedAt: '2026-12-31T11:00:00.000Z',
+  }))
+  const auto = await runDashboard({
+    env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, stdout: sink(), output,
+  })
+  assert.equal(auto.summary.summary, '默认看板总结')
+  assert.equal(auto.totalDurationMs, auto.durationMs + 321)
+  const htmlAuto = readFileSync(output, 'utf8')
+  assert.match(htmlAuto, /大模型总结 321 ms/)
+  assert.match(htmlAuto, /默认看板总结/)
+  assert.match(htmlAuto, /总结生成于 2026-12-31T11:00:00\.000Z/)
+
+  const ignoredOut = sink()
+  await runDashboard({
+    env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, stdout: ignoredOut, output, useDefaultSummary: false,
+  })
+  assert.match(ignoredOut.text, /大模型总结 未提供 0 ms/)
+  assert.ok(!readFileSync(output, 'utf8').includes('默认看板总结'))
+
+  // 默认总结损坏时不阻断看板，仅警告
+  writeFileSync(defaultSummary, '{broken')
+  const warnOut = sink()
+  const degraded = await runDashboard({
+    env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, stdout: warnOut, output,
+  })
+  assert.equal(degraded.summary, null)
+  assert.match(degraded.summaryWarning, /默认看板总结无法读取/)
+  assert.match(warnOut.text, /警告/)
+  assert.match(readFileSync(output, 'utf8'), /浑仪看板/)
 })
