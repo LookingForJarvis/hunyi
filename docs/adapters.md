@@ -36,6 +36,14 @@ OpenCode 等入口只改带标记的托管块，不覆盖用户已有内容；�
 - 每次应用前预览精确差异，确认后执行；回滚清单记录改动位置。
 - 规则更新只改 MemPalace 一次；适配器不需要为了规则内容变化而重写。
 
+### 已实现的 OpenCode 薄适配
+
+- 命令：`hunyi setup opencode`（预览 → 确认 → 备份 → 写入 → 读回）；`--dry-run` 只预览，`--remove` 移除托管块。
+- 目标文件：`~/.config/opencode/AGENTS.md`；只改标记区间，写入前备份到 `$DSH_HOME/hunyi/state/backups/opencode/`，并生成回执。
+- 指针内容与 dsh 入口指针一致（4 行，≤5 行）；不复制规则正文。
+- `hunyi doctor` 检查：托管块缺失/漂移/标记异常，以及 `opencode.json(c)` 的 `mcp.servers.mempalace.url` 是否指向本机 hub。不自动改写 OpenCode 配置文件。
+- 能力声明：`inject` + `mcp`；`gate` 待实测，`audit` 暂无。
+
 ## 统一管理：适配器清单与 doctor
 
 插件维护一份本地适配器清单，记录：agent 名、版本、路径、能力声明、托管块位置、上次检查结果。

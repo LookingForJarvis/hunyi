@@ -2,7 +2,7 @@
 
 浑仪是运行在本地多个 agent 之间的**规则与项目治理层**：以 **MemPalace 为唯一事实源（SSOT）**，以 **dsh 插件为主载体与总装配器**，其他 agent 通过薄适配器接入。
 
-> 当前状态：v0.1 开发中。已实现 `dsh-hunyi` 插件运行时（入口指针、MCP 装配、写门禁、本地审计）、`hunyi install`（从零一条命令安装）、`hunyi init`（只补缺失种子）、`hunyi doctor` / `help`；OpenCode 托管块适配待下一批实现。
+> 当前状态：v0.1 开发中。已实现 `dsh-hunyi` 插件运行时（入口指针、MCP 装配、写门禁、本地审计）、`hunyi install`（从零一条命令安装）、`hunyi init`（只补缺失种子）、`hunyi setup opencode`（OpenCode 托管块适配）、`hunyi doctor` / `help`。
 
 ## 快速开始
 
@@ -62,6 +62,18 @@ node bin/hunyi doctor --profile desktop
 - 插件包自带的 `cordis.patch.yml` 已包含 MemPalace MCP、入口指针、写门禁与审计配置，安装即生效；安装不依赖 `hunyi setup`。
 - 安装或更新后重启一次 dsh 桌面端。
 
+### OpenCode 托管块适配
+
+OpenCode 只维护 `~/.config/opencode/AGENTS.md` 中带标记的托管块（4 行入口指针），不覆盖文件其他内容：
+
+```bash
+./bin/hunyi setup opencode --dry-run   # 预览将写入的托管块
+./bin/hunyi setup opencode             # 预览 → 确认 → 备份 → 写入 → 读回
+./bin/hunyi setup opencode --remove    # 移除托管块（确认后）
+```
+
+写入前会备份原文件到 `$DSH_HOME/hunyi/state/backups/opencode/`；`opencode.json(c)` 中的本机 MemPalace remote MCP 配置由 `doctor` 检查，不会自动改写。OpenCode 能力声明为 `inject` + `mcp`（`gate` 待实测、`audit` 暂无）。
+
 ## 使用方式
 
 ### 命令行（hunyi CLI）
@@ -75,6 +87,8 @@ node bin/hunyi install --dry-run             # 预览从零安装计划
 node bin/hunyi install                       # 从零一条命令安装
 node bin/hunyi init --dry-run                # 预览缺失种子
 node bin/hunyi init                          # 只补缺失种子
+node bin/hunyi setup opencode --dry-run      # 预览 OpenCode 托管块
+node bin/hunyi setup opencode                # 安装/更新 OpenCode 托管块
 node bin/hunyi doctor                        # 自检默认 hunyi profile
 node bin/hunyi doctor --profile desktop      # 自检桌面端 profile
 node bin/hunyi doctor --profile desktop --json
@@ -128,7 +142,7 @@ node bin/hunyi doctor --audit-dir <dir>       # 指定检查的审计目录
 
 写入门禁会自动生效：只读的 MemPalace 工具调用直接放行；非只读调用（写入、更新、删除等）会弹出确认，未确认不会执行。只读白名单来自 hub 的 `tools/list` 与 `readOnlyHint`；白名单不可用时按 fail-closed 处理。
 
-> 当前 v0.1 已具备：入口指针、MemPalace MCP 读取/写门禁、本地审计、`install`/`init`/`help`/`doctor` 与 8 个 `hunyi/*` 种子定义。OpenCode 托管块适配将在下一批实现。
+> 当前 v0.1 已具备：入口指针、MemPalace MCP 读取/写门禁、本地审计、`install`/`init`/`setup opencode`/`help`/`doctor`、8 个 `hunyi/*` 种子定义与 OpenCode 托管块薄适配。剩余为真实会话验收、写门禁实测与发布收尾。
 
 ## 文档
 

@@ -2,7 +2,7 @@
 
 浑仪的 dsh 插件（主载体与总装配器）：注入薄入口指针、装配 MemPalace MCP 客户端、提供写门禁与本地审计。
 
-> v0.1 开发中：已实现插件运行时、`hunyi install`（从零一条命令安装，含缺失 MemPalace 时自动安装与启动 hub）、`hunyi init`（只补缺失种子）、`hunyi doctor` / `help`。规则正文不存放在本包，运行时以 MemPalace `hunyi/*` 为唯一事实源。
+> v0.1 开发中：已实现插件运行时、`hunyi install`（从零一条命令安装，含缺失 MemPalace 时自动安装与启动 hub）、`hunyi init`（只补缺失种子）、`hunyi setup opencode`（托管块适配）、`hunyi doctor` / `help`。规则正文不存放在本包，运行时以 MemPalace `hunyi/*` 为唯一事实源。
 
 ## 安装
 
@@ -45,6 +45,18 @@ dsh plugin --profile desktop remove dsh-hunyi
 ./bin/hunyi init            # 预览 → 确认 → 写入 → 读回
 ./bin/hunyi init --dry-run  # 只预览
 ```
+
+### OpenCode 托管块适配
+
+仅在 OpenCode `AGENTS.md` 中维护 `<!-- hunyi:begin -->` / `<!-- hunyi:end -->` 之间的 ≤5 行入口指针：
+
+```bash
+./bin/hunyi setup opencode --dry-run   # 预览
+./bin/hunyi setup opencode             # 确认后写入（自动备份）
+./bin/hunyi setup opencode --remove    # 移除托管块
+```
+
+`hunyi doctor` 会检查 OpenCode 托管块是否缺失/漂移，以及 `opencode.json(c)` 是否已配置本机 MemPalace remote MCP；不会自动改写 OpenCode 配置文件。
 
 插件包自带的 `cordis.patch.yml` 会装配两行，因此标准安装命令本身就是完整安装过程：
 

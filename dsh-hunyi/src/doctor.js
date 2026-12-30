@@ -10,6 +10,7 @@ import {
   statSync,
 } from 'node:fs'
 import path from 'node:path'
+import { inspectOpenCodeAdapter } from './adapters.js'
 import { FORBIDDEN_ENTRY_KEYS, monthKey } from './audit.js'
 import { POINTER_TEXT } from './config.js'
 import { buildWhitelist, checkHubHealth, createHubClient } from './hub.js'
@@ -146,9 +147,16 @@ function findExistingParent(dir) {
   }
 }
 
-function buildAdapterList({ dshVersion, pluginInstalled, profile, dshHome }) {
+function buildAdapterList({ dshVersion, pluginInstalled, profile, dshHome, opencodeStatus = 'not-managed' }) {
   const manifestFile = path.join(hunyiRootDir(dshHome), 'adapters.json')
   const manifest = readJsonFile(manifestFile)
+  const opencodeNotes = {
+    active: '托管块已安装且与当前指针一致；MemPalace MCP 已配置；gate 待实测，audit 暂无',
+    partial: '托管块已安装，但 MemPalace MCP 未正确配置；gate 待实测，audit 暂无',
+    drifted: '托管块与当前指针不一致，运行 hunyi setup opencode 更新',
+    malformed: 'AGENTS.md 托管块标记异常，需要人工修复',
+    'not-managed': '未安装 OpenCode 托管块；gate 待实测，audit 暂无',
+  }[opencodeStatus] || '未安装 OpenCode 托管块；gate 待实测，audit 暂无'
   const builtin = [
     {
       name: 'dsh',
@@ -161,9 +169,9 @@ function buildAdapterList({ dshVersion, pluginInstalled, profile, dshHome }) {
       name: 'opencode',
       capabilities: ['inject', 'mcp'],
       pending: ['gate'],
-      status: 'not-managed',
+      status: opencodeStatus,
       version: null,
-      notes: 'gate 待实测，audit 暂无；v0.1 托管块适配尚未应用',
+      notes: opencodeNotes,
     },
     {
       name: 'siyuan',
@@ -572,11 +580,20 @@ export async function runDoctor(options = {}) {
     })
   }
 
+  const opencodeInfo = inspectOpenCodeAdapter({
+    env,
+    ...(options.hubUrl ? { hubUrl: options.hubUrl } : {}),
+    ...(options.opencodePaths ? { paths: options.opencodePaths } : {}),
+    ...(options.mcpUrl ? { mcpUrl: options.mcpUrl } : {}),
+  })
+  checks.push(opencodeInfo.check)
+
   const adapterInfo = buildAdapterList({
     dshVersion,
     pluginInstalled: profileInfo.pluginInstalled,
     profile,
     dshHome,
+    opencodeStatus: opencodeInfo.status,
   })
   if (adapterInfo.manifestPresent && adapterInfo.manifestError) {
     checks.push({

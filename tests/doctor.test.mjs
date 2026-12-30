@@ -116,7 +116,7 @@ test('runDoctor 在离线/无 dsh CLI 的受控环境中给出结构化报告', 
   const { fetchImpl, calls } = createMockFetch()
 
   const report = await runDoctor({
-    env: { DSH_HOME: dshHome },
+    env: { DSH_HOME: dshHome, HOME: temp },
     dshCli: null,
     fetchImpl,
     hubUrl: 'http://127.0.0.1:8765',
@@ -159,7 +159,7 @@ test('白名单缓存版本一致时 doctor 报告正常', async () => {
   writeFileSync(cacheFile, JSON.stringify(whitelist))
 
   const report = await runDoctor({
-    env: { DSH_HOME: dshHome },
+    env: { DSH_HOME: dshHome, HOME: temp },
     dshCli: null,
     fetchImpl,
     hubUrl: 'http://127.0.0.1:8765',

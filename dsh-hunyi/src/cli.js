@@ -2,6 +2,7 @@
  * hunyi 管理命令入口：help / install / init / doctor。
  */
 import { readFileSync } from 'node:fs'
+import { AdapterError, runSetupOpenCode } from './adapters.js'
 import { DEFAULT_PROFILE } from './paths.js'
 import { formatDoctorReport, runDoctor } from './doctor.js'
 import { InitError, runInit } from './init.js'
@@ -22,12 +23,14 @@ const HELP_TEXT = `浑仪（hunyi）— 本地跨 agent 的规则与项目治理
   hunyi help [command]
   hunyi install [--profile <name>] [--yes] [--dry-run] [--hub-url <url>]
   hunyi init [--yes] [--dry-run] [--hub-url <url>]
+  hunyi setup opencode [--yes] [--dry-run] [--remove]
   hunyi doctor [--profile <name>] [--json] [--hub-url <url>] [--audit-dir <dir>]
 
 选项：
   -p, --profile <name>  dsh profile 名称（install 默认 desktop；其他命令默认 ${DEFAULT_PROFILE}）
   -y, --yes             跳过确认直接执行（仅在你已明确接受预览内容时使用）
   --dry-run             只打印计划/预览，不做任何修改
+  --remove              setup opencode 时移除托管块
   --json                doctor 输出结构化 JSON
   --hub-url <url>       指定 hub 基地址（默认 http://127.0.0.1:8765）
   --audit-dir <dir>     doctor 检查的审计目录（默认 $DSH_HOME/hunyi/logs）
@@ -47,9 +50,15 @@ init（只补缺失种子）：
   hunyi/core、hunyi/skills/*、principles/tools/projects/log/review 写入种子，
   预览 → 确认 → 写入 → 读回校验；不覆盖已有语义数据。
 
+setup opencode（薄适配）：
+  仅在 OpenCode 全局 AGENTS.md 的 <!-- hunyi:begin --> / <!-- hunyi:end -->
+  标记内写入 ≤5 行入口指针；预览 → 确认 → 备份 → 写入 → 读回。
+  不覆盖文件其他内容；--remove 可移除托管块。同时检查 opencode.json(c)
+  是否已配置本机 MemPalace remote MCP（不自动改写 OpenCode 配置）。
+
 doctor（只读自检）：
   检查 dsh CLI 与版本、profile 中的插件安装、MCP 配置组合、hub 健康、
-  只读白名单版本、本地审计目录、适配器清单与能力声明。
+  只读白名单版本、本地审计目录、OpenCode 托管块与 MCP 配置、适配器清单与能力声明。
   输出分为：正常 / 异常 / 盲区，并给出修复建议。
   全部正常或只有盲区时退出码为 0；存在异常为 1；参数/执行错误为 2。
 
@@ -66,6 +75,8 @@ function parseArgs(argv) {
     json: false,
     yes: false,
     dryRun: false,
+    remove: false,
+    extra: [],
     hubUrl: undefined,
     auditDir: undefined,
     help: false,
@@ -84,6 +95,8 @@ function parseArgs(argv) {
       opts.yes = true
     } else if (arg === '--dry-run') {
       opts.dryRun = true
+    } else if (arg === '--remove') {
+      opts.remove = true
     } else if (arg === '--profile' || arg === '-p') {
       const value = argv[i + 1]
       if (!value || value.startsWith('-')) throw new Error(`${arg} 需要一个 profile 名称`)
@@ -105,7 +118,7 @@ function parseArgs(argv) {
       opts.command = arg
       opts.commandSet = true
     } else {
-      throw new Error(`多余参数：${arg}`)
+      opts.extra.push(arg)
     }
   }
   return opts
@@ -148,7 +161,36 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
     ...(opts.hubUrl ? { hubUrl: opts.hubUrl } : {}),
   }
 
+  if (opts.command !== 'setup' && opts.extra.length > 0) {
+    stderr.write(`hunyi: 多余参数：${opts.extra.join(' ')}\n运行 hunyi help 查看用法。\n`)
+    return 2
+  }
+
   try {
+    if (opts.command === 'setup') {
+      const adapter = opts.extra[0] || 'opencode'
+      if (opts.extra.length > 1) {
+        stderr.write(`hunyi: setup 只支持一个适配器参数\n运行 hunyi help 查看用法。\n`)
+        return 2
+      }
+      if (adapter !== 'opencode') {
+        stderr.write(`hunyi: 未知适配器：${adapter}（当前仅支持 opencode）\n`)
+        return 2
+      }
+      const result = await runSetupOpenCode({
+        env,
+        stdout,
+        ...(opts.dryRun ? { dryRun: true } : {}),
+        ...(opts.yes ? { yes: true } : {}),
+        ...(opts.remove ? { remove: true } : {}),
+        ...(io.confirm ? { confirm: io.confirm } : {}),
+        ...(io.input ? { input: io.input } : {}),
+        ...(io.output ? { output: io.output } : {}),
+        ...(io.adapterDeps ? { ...io.adapterDeps } : {}),
+      })
+      return result.code ?? (result.ok ? 0 : 1)
+    }
+
     if (opts.command === 'install') {
       const result = await runInstall({
         ...common,
@@ -195,9 +237,17 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
     return report.ok ? 0 : 1
   } catch (error) {
     const label =
-      opts.command === 'install' ? 'hunyi install' : opts.command === 'init' ? 'hunyi init' : 'hunyi doctor'
+      opts.command === 'install'
+        ? 'hunyi install'
+        : opts.command === 'init'
+          ? 'hunyi init'
+          : opts.command === 'setup'
+            ? 'hunyi setup'
+            : 'hunyi doctor'
     stderr.write(`${label} 执行失败：${error?.message || String(error)}\n`)
-    if (error instanceof InstallError || error instanceof InitError) return 1
+    if (error instanceof InstallError || error instanceof InitError || error instanceof AdapterError) {
+      return 1
+    }
     return 2
   }
 }
