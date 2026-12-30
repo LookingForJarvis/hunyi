@@ -86,7 +86,7 @@ dsh plugin --profile desktop remove dsh-hunyi
 ```
 
 - 固定来源：
-  - tools：`/概念笔记(N)/工具/个人工具总管`（AttributeView 工具表）
+  - tools：`/概念笔记(N)/工具/个人工具总管`（AttributeView 工具表；受管条目默认记录 `文档` 路径；思源笔记本身、AI 工具、MCP 与共享 Skill 作为工具同表并列，总体原则见《思源笔记框架》）
   - projects：`/项目` 直接子文档（跳过无正文目录容器）
   - principles：`格言`、`为人处事的准则`、`个人素养与思维方法培养`、`笔记目录结构设计`
 - 原则提取原文/出处/可操作表述/偏离信号/复查点；自动偏离信号标“待人工校准”
