@@ -81,6 +81,12 @@ function createMockServer({ workspace }) {
   persistConf()
 
   const docs = {
+    'doc-tools-root': {
+      id: 'doc-tools-root',
+      hpath: '/概念笔记(N)/工具',
+      content: '工具',
+      kramdown: '# 工具\n',
+    },
     'doc-tools': {
       id: 'doc-tools',
       hpath: '/概念笔记(N)/工具/个人工具总管',
@@ -110,6 +116,8 @@ function createMockServer({ workspace }) {
     },
   }
 
+  const toolDocs = new Map()
+  let toolDocSeq = 1
   const server = createServer((req, res) => {
     const chunks = []
     req.on('data', (c) => chunks.push(c))
@@ -201,17 +209,43 @@ function createMockServer({ workspace }) {
         if (stmt.includes("hpath = '/概念笔记(N)/工具/个人工具总管'")) {
           return json({ code: 0, msg: '', data: [docs['doc-tools']] })
         }
-        if (stmt.includes("hpath LIKE")) {
+        if (stmt.includes('hpath LIKE')) {
           return json({ code: 0, msg: '', data: [docs['doc-proj-1'], docs['doc-proj-2'], docs['doc-empty']] })
+        }
+        const exact = /hpath = '((?:[^']|'')+)'/.exec(stmt)
+        if (exact) {
+          const hpath = exact[1].replace(/''/g, "'")
+          const found = toolDocs.get(hpath) || Object.values(docs).find((item) => item.hpath === hpath)
+          return json({ code: 0, msg: '', data: found ? [found] : [] })
         }
         return json({ code: 0, msg: '', data: [] })
       }
       if (url.pathname === '/api/block/getBlockKramdown') {
+        const dynamic = [...toolDocs.values()].find((item) => item.id === body.id)
+        if (dynamic) return json({ code: 0, msg: '', data: { kramdown: dynamic.kramdown || '' } })
         const doc = Object.values(docs).find((item) => item.id === body.id)
         return json({ code: 0, msg: '', data: { kramdown: doc?.kramdown || '' } })
       }
       if (url.pathname === '/api/av/getAttributeView') {
         return json({ code: 0, msg: '', data: { av: TOOL_AV } })
+      }
+      if (url.pathname === '/api/filetree/createDocWithMd') {
+        const hpath = body.path
+        const id = `tool-doc-${toolDocSeq++}`
+        toolDocs.set(hpath, {
+          id,
+          box: body.notebook,
+          path: `/mock/${id}.sy`,
+          hpath,
+          content: hpath.split('/').filter(Boolean).pop(),
+          kramdown: body.markdown || '',
+        })
+        return json({ code: 0, msg: '', data: id })
+      }
+      if (url.pathname === '/api/block/updateBlock') {
+        const doc = [...toolDocs.values()].find((item) => item.id === body.id)
+        if (doc) doc.kramdown = body.data || ''
+        return json({ code: 0, msg: '', data: null })
       }
       if (url.pathname === '/api/setting/patch') {
         if (body.ai?.mcp?.servers) {

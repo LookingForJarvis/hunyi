@@ -149,6 +149,16 @@ function makeFixture(options = {}) {
 
   const hubCalls = []
   const siyuanCalls = []
+  const toolDocs = new Map()
+  toolDocs.set('/概念笔记(N)/工具', {
+    id: 'doc-tools-root',
+    box: 'box-knowledge',
+    path: '/box-knowledge/root.sy',
+    hpath: '/概念笔记(N)/工具',
+    content: '工具',
+    kramdown: '# 工具\n',
+  })
+  let toolDocSeq = 1
   const fetchImpl = async (url, init = {}) => {
     const target = String(url)
     if (target.startsWith('http://127.0.0.1:8765')) {
@@ -206,17 +216,45 @@ function makeFixture(options = {}) {
       if (stmt.includes("hpath = '/概念笔记(N)/工具/个人工具总管'")) {
         return ok([docs['doc-tools']])
       }
-      if (stmt.includes("hpath LIKE")) {
+      if (stmt.includes('hpath LIKE')) {
         return ok([docs['doc-proj-1'], docs['doc-proj-2'], docs['doc-empty']])
+      }
+      const exact = /hpath = '((?:[^']|'')+)'/.exec(stmt)
+      if (exact) {
+        const hpath = exact[1].replace(/''/g, "'")
+        const found = toolDocs.get(hpath) || Object.values(docs).find((item) => item.hpath === hpath)
+        return ok(found ? [found] : [])
       }
       return ok([])
     }
     if (apiPath === '/api/block/getBlockKramdown') {
+      const dynamic = [...toolDocs.values()].find((item) => item.id === body.id)
+      if (dynamic) return ok({ kramdown: dynamic.kramdown || '' })
       const doc = Object.values(docs).find((item) => item.id === body.id)
       return ok({ kramdown: doc?.kramdown || '' })
     }
     if (apiPath === '/api/av/getAttributeView') {
       return ok({ av })
+    }
+    if (apiPath === '/api/filetree/createDocWithMd') {
+      const hpath = body.path
+      const id = `tool-doc-${toolDocSeq++}`
+      const title = hpath.split('/').filter(Boolean).pop()
+      toolDocs.set(hpath, {
+        id,
+        box: body.notebook,
+        path: `/mock/${id}.sy`,
+        hpath,
+        content: title,
+        kramdown: body.markdown || '',
+      })
+      return ok(id)
+    }
+    if (apiPath === '/api/block/updateBlock') {
+      const doc = [...toolDocs.values()].find((item) => item.id === body.id)
+      if (!doc) return ok(null)
+      doc.kramdown = body.data || ''
+      return ok(null)
     }
     throw new Error(`unexpected siyuan api ${apiPath}`)
   }
@@ -228,7 +266,7 @@ function makeFixture(options = {}) {
     SIYUAN_WORKSPACE: workspace,
     PATH: '/usr/bin:/bin',
   }
-  return { root, home, workspace, dshHome, env, fetchImpl, hubCalls, siyuanCalls, drawers, av, docs }
+  return { root, home, workspace, dshHome, env, fetchImpl, hubCalls, siyuanCalls, drawers, av, docs, toolDocs }
 }
 
 test('planSectionMerge 只替换带来源标记的受管条目并保留手工条目', () => {
@@ -380,10 +418,14 @@ test('同步字段合并保留人工维护的项目进度与已校准原则', ()
   }
   const mergedTool = mergeToolFields(tool, {
     文档: '/自定义/文档',
+    工程位置: '~/software/tool-a',
+    启动命令: './start.sh',
     个人偏好: '偏好用快捷键调用',
     升级: '每年检查一次版本',
   })
   assert.equal(mergedTool.fields['文档'], '/概念笔记(N)/工具/个人工具总管')
+  assert.equal(mergedTool.fields['工程位置'], '~/software/tool-a')
+  assert.equal(mergedTool.fields['启动命令'], './start.sh')
   assert.equal(mergedTool.fields['个人偏好'], '偏好用快捷键调用')
   assert.equal(mergedTool.fields['升级'], '每年检查一次版本')
   // 源表新增的文档字段优先于旧值
@@ -409,7 +451,8 @@ test('readSiyuanTools 按固定路径解析 AttributeView 行', async () => {
   assert.equal(result.tools[0].name, '工具A')
   assert.equal(result.tools[0].fields['类别'], '命令行')
   assert.equal(result.tools[0].fields['链接'], 'https://example.test/a')
-  assert.equal(result.tools[0].fields['文档'], '/概念笔记(N)/工具/个人工具总管')
+  assert.equal(result.tools[0].fields['文档'], '/概念笔记(N)/工具/命令行/工具A')
+  assert.equal(result.tools[1].fields['文档'], '/概念笔记(N)/工具/在线服务/工具B')
   assert.equal(result.tools[0].fields['来源'], '思源 /概念笔记(N)/工具/个人工具总管')
   assert.equal(result.sources[0].avId, 'av-tools')
 })
@@ -432,6 +475,7 @@ test('runSyncSiyuan 预览/取消/确认识别 tools 与 projects 并保留手�
   assert.match(out.text, /识别 2 个工具/)
   assert.match(out.text, /识别 2 个项目/)
   assert.match(out.text, /跳过 1 个无正文目录容器/)
+  assert.match(out.text, /思源工具文档（\/概念笔记\(N\)\/工具）：创建 2/)
   assert.match(out.text, /\[dry-run\]/)
   assert.equal(fx.hubCalls.filter((call) => call.name === 'mempalace_update_drawer').length, 0)
 
@@ -463,8 +507,14 @@ test('runSyncSiyuan 预览/取消/确认识别 tools 与 projects 并保留手�
   const toolsContent = fx.drawers.get('drawer-tools').content
   assert.match(toolsContent, /### 工具A/)
   assert.match(toolsContent, /- 类别：命令行/)
+  assert.match(toolsContent, /- 文档：\/概念笔记\(N\)\/工具\/命令行\/工具A/)
   assert.match(toolsContent, /### 工具B/)
   assert.ok(!toolsContent.includes('（尚未登记工具）'))
+  assert.ok(fx.toolDocs.has('/概念笔记(N)/工具/命令行/工具A'))
+  assert.ok(fx.toolDocs.has('/概念笔记(N)/工具/在线服务/工具B'))
+  assert.ok(fx.toolDocs.has('/概念笔记(N)/工具/工具总览（浑仪）'))
+  assert.match(fx.toolDocs.get('/概念笔记(N)/工具/命令行/工具A').kramdown, /工具A/)
+  assert.match(fx.toolDocs.get('/概念笔记(N)/工具/工具总览（浑仪）').kramdown, /siyuan:\/\/blocks\/tool-doc-/)
 
   const projectsContent = fx.drawers.get('drawer-projects').content
   assert.match(projectsContent, /### 手工项目/)

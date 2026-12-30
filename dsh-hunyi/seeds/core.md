@@ -1,4 +1,4 @@
-# 浑仪 · 核心定义（hunyi/core）v1.4 · 2026-12-31
+# 浑仪 · 核心定义（hunyi/core）v1.5 · 2026-12-31
 
 > 单一事实来源（SSOT）。浑仪的规则、原则与运行状态只在这里写、只在这里改。
 > 各 agent 侧只留不超过 5 行的薄钩子指向本条；不在入口复制规则正文。外部笔记与仓库 docs/ 中的设计说明是讨论材料，冲突时以本条目及 `hunyi/*` 对应条目为准。
@@ -35,7 +35,7 @@
 - **L2 语义写入**：新建/更新项目、状态流转、工具登记、回顾结论、修改 `core` / `skills` / `principles` 等，必须预览 + 用户确认；同类写入尽量合并为一次确认；提交后读回。
 - **L3 破坏性写入**：删除、覆盖、归档、批量替换、改写已有原则，逐次明确确认；结果不明不自动重试，先读回。
 - dsh 写门禁监听 `tools/pre-execute`：只读白名单从 hub 工具清单生成；任何非只读 `mcp__mempalace__*` 返回 `ask`；未识别工具默认 `ask`；无审批服务按 `deny`。门禁覆盖整个 MemPalace，不只 `hunyi/*`。
-- 不自动修改 `AGENTS.md`、外部笔记内容或 MemPalace 语义数据；`install / init / setup / sync / doctor apply` 也需预览、确认并保留回滚清单。
+- 不自动修改 `AGENTS.md`、外部笔记内容或 MemPalace 语义数据；`install / init / setup / sync / doctor apply` 也需预览、确认并保留回滚清单。工具管理的例外：`hunyi sync siyuan --only tools` 经确认后把 `hunyi/tools` 回写到思源固定目录 `/概念笔记(N)/工具` 的受管工具文档与 `工具总览（浑仪）`；其余思源笔记仍只读。
 - 外部会话元数据：`hunyi audit import` 只读提取 OpenCode 本地会话库与思源智能体会话中的 MemPalace 工具调用元数据（时间/工具名/读写类别/门禁映射/结果/耗时/目标 key），按 `entryId` 幂等追加到本地审计 JSONL；不导入参数、命令、结果文本或对话正文。`review` / `upgrade` 会尽力自动导入（失败不阻断）。
 - 周回顾从本地 JSONL 提炼摘要（`hunyi review`），经确认后写入 `hunyi/log` 候选；原始 JSONL 留在本机供回溯；结论可用 `--conclusion` 写入 `hunyi/review`。macOS 可用 `hunyi schedule install --job review` 通过 LaunchAgent 每周自动运行确定性回顾摘要；`--job dashboard` 可定时生成看板。
 
@@ -58,8 +58,9 @@
 
 - 共享 skill 定义存放在 `hunyi/skills/<name>`，由各 agent 按需加载；插件与入口只留指针。已含 `personal-toolbox`、`project-agenda`、`hunyi-upgrade`。
 - **思源笔记本身作为一个工具**纳入 `hunyi/tools`：总体指导原则为《思源笔记框架》（`/主题知识(K)/工作流与信息流/流程库/思源笔记框架`），渐进式展开供 AI 查阅；浑仪规则以此为定义基础。所有工具在思源笔记维护文档，AI 工具与本地工具归一到思源 `/概念笔记(N)/工具` 目录下分类存放；AI 工具特别收集 Skill 与 MCP（如 MemPalace、`personal-toolbox`、`project-agenda`、`hunyi-upgrade`）。
-- 工具表字段：名称、类别、用途、调用方式、状态、替代品、链接、文档、初始化、自检、恢复、个人偏好、升级、备注；工具状态流转（在用/闲置/已弃用/待评估）用属性表达，不删行，保证可回溯。类别含 本地软件 / 命令行 / MCP 服务 / SiYuan 插件 / Agent Skill / 在线服务 / 模型与 API。
-- 思源只读同步（`hunyi sync siyuan`）：tools 读取 `/概念笔记(N)/工具/个人工具总管` 的属性视图，并为受管条目默认记录工具表文档路径；同步时保留 Hunyi 侧维护的 `文档` / `个人偏好` / `升级` 字段。projects 读取 `/项目` 直接子文档；principles 读取固定原则笔记（`格言`、`为人处事的准则`、`个人素养与思维方法培养`、`笔记目录结构设计`），提取原文/出处/可操作表述/偏离信号/复查点。只替换带 `来源：思源` 的受管条目，保留手工条目（如思源笔记、OpenCode、dsh、MemPalace 与共享 Skill），不改动思源笔记。来源可用 `--tool-path` / `--project-dir` / `--principle-path` 覆盖（可重复），或在 `$DSH_HOME/hunyi/state/sync-sources.json` 配置 `toolRegistryPaths` / `projectDirs` / `principlePaths`。
+- 工具表字段：名称、类别、用途、调用方式、状态、替代品、链接、文档、工程位置、启动命令、初始化、自检、恢复、个人偏好、升级、备注；工具状态流转（在用/闲置/已弃用/待评估）用属性表达，不删行，保证可回溯。类别含 本地软件 / 命令行 / MCP 服务 / SiYuan 插件 / Agent Skill / 在线服务 / 模型与 API。
+- 工具管理固定目录：`/概念笔记(N)/工具`（`工具总览（浑仪）` + 分类目录下的工具文档）。**更新工具管理后必须运行 `hunyi sync siyuan --only tools` 同步更新思源工具文档与总览**；工具文档由 `hunyi/tools` 生成，带内容哈希、备份与读回校验。
+- 思源同步（`hunyi sync siyuan`）：tools 读取 `/概念笔记(N)/工具/个人工具总管` 的属性视图（识别新工具并保留手工条目），再以 `hunyi/tools` 为准回写思源固定目录 `/概念笔记(N)/工具` 的分类工具文档与 `工具总览（浑仪）`；同步时保留 Hunyi 侧维护的 `文档` / `工程位置` / `启动命令` / `个人偏好` / `升级` 字段。projects 读取 `/项目` 直接子文档；principles 读取固定原则笔记（`格言`、`为人处事的准则`、`个人素养与思维方法培养`、`笔记目录结构设计`），提取原文/出处/可操作表述/偏离信号/复查点。只替换带 `来源：思源` 的受管条目，保留手工条目（如思源笔记、自动记账工具、OpenCode、dsh、MemPalace 与共享 Skill）；除工具文档与总览外不改动思源其他笔记。来源可用 `--tool-path` / `--project-dir` / `--principle-path` 覆盖（可重复），或在 `$DSH_HOME/hunyi/state/sync-sources.json` 配置 `toolRegistryPaths` / `projectDirs` / `principlePaths`。
 - 原则条目可回溯到思源原文；自动提取的偏离信号如未校准会标“待人工校准”，需逐条确认后再作为硬性偏离提醒依据。人工校准字段（可操作表述/偏离信号/复查点）与项目人工维护的状态/下一步/卡点/较新更新时间会在重新同步时保留。
 - 更高层的编排/人格 agent 是未来平级客户端，不是浑仪上层；当前先只做浑仪。
 
@@ -85,3 +86,4 @@
 - v1.2 · 2026-12-31：同步实现进展——OpenCode 增加 permissions 写门禁（inject + mcp + gate）；思源智能体接入托管块、ai.mcp.servers 与 approvalPolicy（inject + mcp + gate）；新增思源只读同步（tools/projects/principles，固定来源与受管条目）；新增 `hunyi review`（审计摘要入 log，可写 review 结论）与 `hunyi upgrade`（只提案写入 review，不自动改规则）；明确固定原则来源与待校准偏离信号。
 - v1.3 · 2026-12-31：补全治理闭环——OpenCode/思源支持本地会话元数据审计导入（非实时钩子，接入 audit 能力）；OpenCode 支持 JSONC 局部改写与 `/hunyi` 斜杠命令；同步来源可配置（CLI 参数 + sync-sources.json）；新增 `hunyi audit import`、`hunyi dashboard`（含大模型总结+程序执行耗时）、`hunyi schedule`（macOS LaunchAgent 定时回顾/看板）、`hunyi upgrade --json/--proposals/apply`（证据 JSON、外部提案合并、逐项确认应用）、`hunyi doctor --probe`、`hunyi help examples`；共享 skill 增加 `hunyi-upgrade`。
 - v1.4 · 2026-12-31：工具管理对齐思源升级方案——`personal-toolbox` 纳入思源笔记作为工具（总体原则《思源笔记框架》、渐进式展开）；工具表新增 `文档` / `个人偏好` / `升级` 字段并保留跨同步；工具注册表加入思源笔记、OpenCode、dsh、MemPalace 与共享 Agent Skill（Skill/MCP 收集）；同步为受管工具记录默认文档路径。
+- v1.5 · 2026-12-31：工具管理双向同步——固定目录 `/概念笔记(N)/工具`（`工具总览（浑仪）` + 分类目录工具文档）；`hunyi sync siyuan --only tools` 从 `hunyi/tools` 生成/更新思源工具文档与总览（内容哈希、备份、读回）；工具字段新增 `工程位置` / `启动命令`；新增工具「自动记账工具」；更新工具管理后必须回写思源。

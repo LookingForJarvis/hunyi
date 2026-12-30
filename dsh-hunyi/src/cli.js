@@ -96,17 +96,20 @@ setup siyuan（思源智能体薄适配 + 写门禁）：
   3. ai.agent.approvalPolicy：只读工具 allow、写入工具 confirm。
   预览 → 确认 → 备份 → 写入 → 读回；--remove 移除托管块、MCP 与受管审批覆盖。
 
-sync siyuan（从思源固定目录/工具表识别并同步到 MemPalace）：
+sync siyuan（思源识别 + 工具文档回写 MemPalace）：
   - tools：读取固定路径的属性视图《个人工具总管》（/概念笔记(N)/工具/个人工具总管），
-    按字段转换为 hunyi/tools 条目。
+    按字段识别 hunyi/tools 条目；随后把 hunyi/tools 回写到思源固定目录
+    /概念笔记(N)/工具 的分类工具文档与《工具总览（浑仪）》（内容哈希、备份、读回）。
+    更新工具管理后必须运行本命令回写思源。
   - projects：读取固定项目目录（默认 /项目）的直接子文档，提取名称/状态/摘要/
     下一步/卡点/最近更新，写入 hunyi/projects。
   - principles：读取固定原则笔记（格言、为人处事的准则、个人素养与思维方法培养、
     笔记目录结构设计），提取原文/出处/可操作表述/偏离信号/复查点，写入 hunyi/principles。
   只替换带「来源：思源」的受管条目，保留手工条目；预览 → 确认 → 备份 → 写入 →
-  读回；不改动思源笔记本身。支持 --dry-run、--yes、--only tools|projects|principles。
-  来源可用 --tool-path / --project-dir / --principle-path 覆盖（可重复），也可在
-  $DSH_HOME/hunyi/sync-sources.json 中配置 toolRegistryPaths / projectDirs / principlePaths。
+  读回；除浑仪管理的工具文档/总览外不改动思源其他笔记。支持 --dry-run、--yes、
+  --only tools|projects|principles。来源可用 --tool-path / --project-dir /
+  --principle-path 覆盖（可重复），也可在 $DSH_HOME/hunyi/state/sync-sources.json 中
+  配置 toolRegistryPaths / projectDirs / principlePaths。
 
 review（周回顾摘要）：
   读取本地 dsh 审计 JSONL（仅元数据）与 hunyi/projects 状态，汇总调用/门禁/
@@ -185,7 +188,7 @@ const EXAMPLES_TEXT = `浑仪使用示例（full shots）
    hunyi sync siyuan --only principles --dry-run
    hunyi sync siyuan --only principles
    支持 --tool-path / --project-dir / --principle-path 覆盖来源，或在
-   $DSH_HOME/hunyi/sync-sources.json 配置 toolRegistryPaths / projectDirs / principlePaths。
+   $DSH_HOME/hunyi/state/sync-sources.json 配置 toolRegistryPaths / projectDirs / principlePaths。
 
 9. 自我进化（只提案 → 逐项确认应用）
    hunyi upgrade --json --days 30 > evidence.json
@@ -217,7 +220,7 @@ const COMMAND_HELP = {
   install: `用法：hunyi install [--profile <name>] [--yes] [--dry-run]\n从零安装：检查 dsh、安装/启动 MemPalace hub、安装 dsh-hunyi 插件、补齐缺失种子、运行 doctor。\n示例：hunyi install --dry-run / hunyi install`,
   init: `用法：hunyi init [--yes] [--dry-run] [--hub-url <url>]\n只补缺失的 hunyi/* 种子 key，不覆盖已有数据；预览 → 确认 → 写入 → 读回。`,
   setup: `用法：hunyi setup opencode|siyuan [--yes] [--dry-run] [--remove]\nOpenCode：托管块 + MCP + permissions 写门禁 + /hunyi 斜杠命令（支持 JSONC 局部改写）。\n思源：AGENTS.md 托管块 + ai.mcp.servers + approvalPolicy 写门禁。\n修改前备份，写入后读回校验；--remove 只移除托管部分。`,
-  sync: `用法：hunyi sync siyuan [--only tools|projects|principles] [--dry-run] [--yes]\n可选 --tool-path / --project-dir / --principle-path 覆盖来源（可重复），或配置 $DSH_HOME/hunyi/sync-sources.json。\n只替换带“来源：思源”的受管条目，保留手工条目与已校准字段。`,
+  sync: `用法：hunyi sync siyuan [--only tools|projects|principles] [--dry-run] [--yes]\n可选 --tool-path / --project-dir / --principle-path 覆盖来源（可重复），或配置 $DSH_HOME/hunyi/state/sync-sources.json。\n只替换带“来源：思源”的受管条目，保留手工条目与已校准字段；tools 同步会把 hunyi/tools 回写到思源固定目录 /概念笔记(N)/工具（分类工具文档 + 工具总览），更新工具管理后必须运行。`,
   review: `用法：hunyi review [--days <n>] [--conclusion <text>] [--dry-run] [--yes]\n汇总本地审计 JSONL 元数据（含可选导入的 OpenCode/思源会话元数据）与项目状态，写入 hunyi/log；--conclusion 同时写 hunyi/review。`,
   upgrade: `用法：hunyi upgrade [--days <n>] [--proposals <file>] [--json] [--dry-run] [--yes]\n      hunyi upgrade apply <file> [--id <id>] [--dry-run] [--yes]\n生成/合并证据驱动提案写入 hunyi/review；--json 输出证据供 agent 生成更完整提案；apply 逐项确认应用带 apply.key/content 的提案（白名单 key、备份、读回）。`,
   dashboard: `用法：hunyi dashboard [--output <file>] [--snapshot <file>] [--summary <file>] [--no-summary]\n读取 hunyi/* 生成静态 HTML 看板。--snapshot 输出结构化状态；--summary 传入大模型总结 JSON（含 summaryDurationMs）；未指定时自动读取 $DSH_HOME/hunyi/state/dashboard-summary.json；页面显示“看板加载时间 = 大模型总结 + 程序执行”。`,

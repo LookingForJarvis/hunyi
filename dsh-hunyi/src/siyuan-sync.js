@@ -14,6 +14,15 @@ import { parseToolJson, writeReceipt } from './init.js'
 import { hunyiStateDir, hubUrls, resolveDshHome } from './paths.js'
 import { resolveDrawerKey } from './seeds.js'
 import { findSiyuanKernel, siyuanPaths } from './siyuan.js'
+import {
+  SIYUAN_TOOLS_ROOT,
+  SIYUAN_TOOL_INDEX_HPATH,
+  TOOL_FIELDS,
+  applySiyuanToolDocs,
+  planSiyuanToolDocs,
+  toolCategory,
+  toolDocHpath,
+} from './siyuan-tools.js'
 
 export class SyncError extends Error {
   constructor(message, options = {}) {
@@ -58,7 +67,6 @@ export function loadSyncSourcesConfig(options = {}) {
   }
 }
 
-const TOOL_FIELDS = ['名称', '类别', '用途', '调用方式', '状态', '替代品', '链接', '文档', '初始化', '自检', '恢复', '个人偏好', '升级', '备注']
 const PROJECT_FIELDS = ['名称', '状态', '立项理由', '下一步', '卡点', '最近更新']
 const PRINCIPLE_FIELDS = ['原文', '出处', '可操作表述', '偏离信号', '适用复查点']
 
@@ -160,7 +168,12 @@ export async function readSiyuanTools(client, options = {}) {
         if (field === '名称') normalized[field] = name
         else if (fields[field]) normalized[field] = singleLine(fields[field])
       }
-      if (!normalized['文档']) normalized['文档'] = doc.hpath
+      if (!normalized['文档']) {
+        const category = toolCategory({ 类别: normalized['类别'] })
+        normalized['文档'] = category === '未分类'
+          ? doc.hpath
+          : toolDocHpath({ name, fields: { 类别: normalized['类别'] } })
+      }
       normalized['来源'] = `思源 ${doc.hpath}`
       tools.push({ name, fields: normalized, sourcePath: doc.hpath, docId: doc.id })
     }
@@ -503,10 +516,18 @@ export function mergeProjectFields(project, existingFields) {
 export function mergeToolFields(tool, existingFields) {
   if (!existingFields) return tool
   const fields = { ...tool.fields }
-  for (const field of ['文档', '个人偏好', '升级']) {
+  for (const field of ['文档', '工程位置', '启动命令', '个人偏好', '升级']) {
     if (!fields[field] && existingFields[field]) fields[field] = existingFields[field]
   }
   return { ...tool, fields }
+}
+
+function parseEntriesFromContent(content, heading) {
+  const { lines, start, end } = findSection(content, heading)
+  return parseSectionEntries(lines.slice(start + 1, end)).map((entry) => ({
+    name: entry.name,
+    fields: entry.fields,
+  }))
 }
 
 /**
@@ -676,6 +697,7 @@ export async function runSyncSiyuan(options = {}) {
       next: merge,
       sources: toolResult.sources,
       recognizedCount: toolResult.tools.length,
+      finalEntries: parseEntriesFromContent(merge.content, '工具'),
     })
   }
   if (projectResult) {
@@ -727,7 +749,17 @@ export async function runSyncSiyuan(options = {}) {
     })
   }
 
-  stdout.write('思源笔记 → 浑仪同步（只读识别 → 预览 → 确认 → 写入 MemPalace）\n')
+  let siyuanToolsPlan = null
+  if (toolResult) {
+    const toolPlan = plans.find((plan) => plan.key === 'hunyi/tools')
+    try {
+      siyuanToolsPlan = await planSiyuanToolDocs(siyuan, toolPlan.finalEntries || [])
+    } catch (error) {
+      throw new SyncError(error?.message || String(error))
+    }
+  }
+
+  stdout.write('思源笔记 ⇄ 浑仪工具同步（识别 → 预览 → 确认 → 写入 MemPalace + 思源工具文档）\n')
   for (const plan of plans) {
     for (const source of plan.sources) {
       if (source.missing) {
@@ -756,14 +788,24 @@ export async function runSyncSiyuan(options = {}) {
     if (next.removed.length) stdout.write(`  移除：${next.removed.join('、')}\n`)
   }
 
+  if (siyuanToolsPlan) {
+    const created = siyuanToolsPlan.toolActions.filter((action) => action.action === 'create')
+    const updated = siyuanToolsPlan.toolActions.filter((action) => action.action === 'update')
+    const unchanged = siyuanToolsPlan.toolActions.filter((action) => action.action === 'unchanged')
+    stdout.write(`思源工具文档（${SIYUAN_TOOLS_ROOT}）：创建 ${created.length}，更新 ${updated.length}，已是最新 ${unchanged.length}；分类目录新建 ${siyuanToolsPlan.categoryActions.length}；工具总览：${siyuanToolsPlan.index.action}\n`)
+    if (created.length > 0) stdout.write(`  待创建文档：${created.map((action) => action.name).join('、')}\n`)
+    if (updated.length > 0) stdout.write(`  待更新文档：${updated.map((action) => action.name).join('、')}\n`)
+  }
+
   const changedPlans = plans.filter((plan) => plan.next.changed)
-  if (changedPlans.length === 0) {
+  const siyuanToolsChanged = Boolean(siyuanToolsPlan?.hasChanges)
+  if (changedPlans.length === 0 && !siyuanToolsChanged) {
     stdout.write('同步完成：没有需要写入的变更。\n')
-    return { ok: true, code: 0, changed: false, plans }
+    return { ok: true, code: 0, changed: false, plans, siyuanToolsPlan }
   }
   if (dryRun) {
     stdout.write('\n[dry-run] 未写入任何数据。\n')
-    return { ok: true, code: 0, dryRun: true, changed: false, plans }
+    return { ok: true, code: 0, dryRun: true, changed: false, plans, siyuanToolsPlan }
   }
   if (!yes) {
     const confirm = options.confirm || ((question) => confirmAction(question, {
@@ -771,11 +813,11 @@ export async function runSyncSiyuan(options = {}) {
       output: options.output || process.stdout,
     }))
     const accepted = await confirm(
-      '\n确认把以上识别结果同步到 MemPalace 的 hunyi/tools 与 hunyi/projects？（只替换带「来源：思源」的受管条目）[y/N] ',
+      '\n确认把以上识别结果同步到 MemPalace 与思源工具文档/总览？（只替换带「来源：思源」的受管条目；工具文档由 hunyi/tools 生成）[y/N] ',
     )
     if (!accepted) {
       stdout.write('未确认，已取消；没有写入任何数据。\n')
-      return { ok: false, code: 1, cancelled: true, changed: false, plans }
+      return { ok: false, code: 1, cancelled: true, changed: false, plans, siyuanToolsPlan }
     }
   }
 
@@ -804,6 +846,26 @@ export async function runSyncSiyuan(options = {}) {
     stdout.write(`\n已写入并读回校验：${plan.key}（新增 ${plan.next.added.length}，更新 ${plan.next.updated.length}，移除 ${plan.next.removed.length}，保留手工 ${plan.next.manualCount}）\n`)
   }
 
+  let siyuanToolsResult = null
+  if (siyuanToolsPlan && siyuanToolsChanged) {
+    try {
+      siyuanToolsResult = await applySiyuanToolDocs(siyuan, siyuanToolsPlan, { dshHome, now })
+    } catch (error) {
+      throw new SyncError(error?.message || String(error))
+    }
+    backups.push(...siyuanToolsResult.backups)
+    if (siyuanToolsResult.created.length > 0) {
+      stdout.write(`\n已创建并读回校验思源工具文档：${siyuanToolsResult.created.map((item) => item.name).join('、')}\n`)
+    }
+    if (siyuanToolsResult.updated.length > 0) {
+      stdout.write(`\n已更新并读回校验思源工具文档：${siyuanToolsResult.updated.map((item) => item.name).join('、')}\n`)
+    }
+    if (siyuanToolsResult.categoryCreated.length > 0) {
+      stdout.write(`已创建分类目录：${siyuanToolsResult.categoryCreated.join('、')}\n`)
+    }
+    stdout.write(`工具总览（${SIYUAN_TOOL_INDEX_HPATH}）：${siyuanToolsResult.indexAction}\n`)
+  }
+
   const receipt = writeReceipt(
     dshHome,
     'sync-siyuan',
@@ -815,14 +877,37 @@ export async function runSyncSiyuan(options = {}) {
         ...(principleResult ? { principleSources: principleResult.sources } : {}),
       },
       written,
+      siyuanTools: siyuanToolsResult
+        ? {
+            created: siyuanToolsResult.created.map((item) => item.hpath),
+            updated: siyuanToolsResult.updated.map((item) => item.hpath),
+            categoryCreated: siyuanToolsResult.categoryCreated,
+            indexAction: siyuanToolsResult.indexAction,
+            indexId: siyuanToolsResult.indexId,
+          }
+        : null,
       backups,
     },
     { now },
   )
   for (const backup of backups) stdout.write(`备份：${backup}\n`)
   if (receipt) stdout.write(`回执：${receipt}\n`)
-  stdout.write('\n同步完成。思源笔记本身未被修改。\n')
-  return { ok: true, code: 0, changed: true, plans, written, backups, receipt }
+  stdout.write(
+    toolResult
+      ? '\n同步完成：MemPalace 工具注册表与思源工具文档/总览已对齐。\n'
+      : '\n同步完成。思源笔记本身未被修改。\n',
+  )
+  return {
+    ok: true,
+    code: 0,
+    changed: changedPlans.length > 0 || Boolean(siyuanToolsResult?.changed),
+    plans,
+    siyuanToolsPlan,
+    siyuanToolsResult,
+    written,
+    backups,
+    receipt,
+  }
 }
 
 export const __test = {
