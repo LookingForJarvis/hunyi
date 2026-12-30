@@ -6,6 +6,8 @@ import { test } from 'node:test'
 import { sink } from './helpers/mock-hub.mjs'
 import {
   extractPrincipleCandidates,
+  mergePrincipleFields,
+  mergeProjectFields,
   planSectionMerge,
   readSiyuanPrinciples,
   readSiyuanProjects,
@@ -313,6 +315,56 @@ test('readSiyuanPrinciples 缺失固定笔记时跳过并报告', async () => {
   assert.equal(result.principles.length, 0)
   assert.equal(result.missing.length, 4)
   assert.ok(result.sources.every((source) => source.missing))
+})
+
+test('同步字段合并保留人工维护的项目进度与已校准原则', () => {
+  const project = {
+    name: '项目A',
+    declared: { 下一步: false, 卡点: false },
+    fields: {
+      名称: '项目A',
+      状态: '进行中',
+      立项理由: '新摘要',
+      下一步: '待补充',
+      卡点: '无',
+      最近更新: '2026-12-27',
+      来源: '思源 /项目/项目A',
+    },
+  }
+  const merged = mergeProjectFields(project, {
+    状态: '完成',
+    下一步: '人工维护的下一步',
+    卡点: '等待外部评审',
+    最近更新: '2026-12-31',
+  })
+  assert.equal(merged.fields['状态'], '完成')
+  assert.equal(merged.fields['下一步'], '人工维护的下一步')
+  assert.equal(merged.fields['卡点'], '等待外部评审')
+  assert.equal(merged.fields['最近更新'], '2026-12-31')
+  assert.equal(merged.fields['立项理由'], '新摘要')
+
+  const declared = mergeProjectFields({ ...project, declared: { 下一步: true, 卡点: true }, fields: { ...project.fields, 下一步: '思源下一步', 卡点: '思源卡点' } }, { 下一步: '旧人工', 卡点: '旧人工' })
+  assert.equal(declared.fields['下一步'], '思源下一步')
+  assert.equal(declared.fields['卡点'], '思源卡点')
+
+  const principle = {
+    name: 'P-1 · 原则',
+    fields: {
+      原文: '原文',
+      可操作表述: '原文',
+      偏离信号: '待人工校准：...',
+      适用复查点: '周回顾',
+      来源: '思源 /原则',
+    },
+  }
+  const calibrated = mergePrincipleFields(principle, {
+    可操作表述: '人工改写的可操作表述',
+    偏离信号: '当出现 X 时提醒',
+    适用复查点: '新建项目 / 周回顾',
+  })
+  assert.equal(calibrated.fields['可操作表述'], '人工改写的可操作表述')
+  assert.equal(calibrated.fields['偏离信号'], '当出现 X 时提醒')
+  assert.equal(calibrated.fields['适用复查点'], '新建项目 / 周回顾')
 })
 
 test('readSiyuanTools 按固定路径解析 AttributeView 行', async () => {
