@@ -2,7 +2,7 @@
 
 浑仪的 dsh 插件（主载体与总装配器）：注入薄入口指针、装配 MemPalace MCP 客户端、提供写门禁与本地审计。
 
-> v0.1 开发中：已实现插件运行时、`hunyi install`（从零一条命令安装，含缺失 MemPalace 时自动安装与启动 hub）、`hunyi init`（只补缺失种子）、`hunyi setup opencode` / `hunyi setup siyuan`（托管块 + 原生权限写门禁适配）、`hunyi doctor` / `help`。规则正文不存放在本包，运行时以 MemPalace `hunyi/*` 为唯一事实源。
+> v0.1：已实现插件运行时、`hunyi install`（从零一条命令安装，含缺失 MemPalace 时自动安装与启动 hub）、`hunyi init`（只补缺失种子）、`hunyi setup opencode` / `hunyi setup siyuan`（托管块 + 原生权限写门禁适配）、`hunyi sync siyuan`、`hunyi audit import`、`hunyi review`、`hunyi upgrade`（含 `--json` / `--proposals` / `apply`）、`hunyi dashboard`、`hunyi schedule`、`hunyi doctor` / `help`。规则正文不存放在本包，运行时以 MemPalace `hunyi/*` 为唯一事实源。
 
 ## 安装
 
@@ -49,15 +49,17 @@ dsh plugin --profile desktop remove dsh-hunyi
 ### OpenCode 托管块与写门禁适配
 
 - 在 OpenCode `AGENTS.md` 中维护 `<!-- hunyi:begin -->` / `<!-- hunyi:end -->` 之间的 ≤5 行入口指针。
-- 在 `opencode.json` 中补齐/更新 `mcp.servers.mempalace`（remote，纯 JSON），并在 `permissions` 末尾追加受管写门禁规则：`mempalace_* → ask`，按 hub `readOnlyHint` 为只读工具追加 `allow`（保留用户已有规则与其他配置字段）。
+- 在 `opencode.json` / `opencode.jsonc` 中补齐/更新 `mcp.servers.mempalace`（remote），并在 `permissions` 末尾追加受管写门禁规则：`mempalace_* → ask`，按 hub `readOnlyHint` 为只读工具追加 `allow`（保留用户已有规则与其他配置字段）。JSONC 采用局部改写，保留其余注释；被改写字段内部注释会规范化。
+- 在 `~/.config/opencode/commands/hunyi.md` 维护带 `hunyi:managed` 标记的 `/hunyi` 斜杠命令（入口路由，不复制规则正文）。
+- 能力：`inject + mcp + gate + audit`；审计通过 `hunyi audit import` 从本地 OpenCode SQLite 会话库按需导入元数据（非实时钩子）。
 
 ```bash
 ./bin/hunyi setup opencode --dry-run   # 预览
 ./bin/hunyi setup opencode             # 确认后写入（自动备份）
-./bin/hunyi setup opencode --remove    # 移除托管块与受管 permissions
+./bin/hunyi setup opencode --remove    # 移除托管块、受管 permissions 与 /hunyi 命令
 ```
 
-`hunyi doctor` 会检查 OpenCode 托管块是否缺失/漂移、`opencode.json(c)` 是否已配置本机 MemPalace remote MCP，以及 `permissions` 写门禁是否与当前 hub 工具清单一致；不自动改写 OpenCode 的 MCP 等配置。
+`hunyi doctor` 会检查 OpenCode 托管块是否缺失/漂移、`opencode.json(c)` 是否已配置本机 MemPalace remote MCP、`permissions` 写门禁是否与当前 hub 工具清单一致，以及 `/hunyi` 斜杠命令是否已安装；不自动改写 OpenCode 的 MCP 等配置。
 
 ### 思源智能体适配
 
@@ -72,6 +74,7 @@ dsh plugin --profile desktop remove dsh-hunyi
 - `data/ai/AGENTS.md`：4 行入口指针托管块
 - `ai.mcp.servers`：登记/更新 `mempalace` HTTP MCP
 - `ai.agent.approvalPolicy`：只读工具 `allow`、写入工具 `confirm`（按 hub `readOnlyHint`），保留其他工具审批设置
+- 能力：`inject + mcp + gate + audit`；审计通过 `hunyi audit import` 从思源本地会话目录按需导入元数据（非实时钩子）
 - `hunyi doctor` 检查托管块、MCP、approvalPolicy 是否缺失或漂移；不直接改写运行中的 `conf.json`
 
 ### 从思源同步 tools / projects / principles
@@ -89,20 +92,42 @@ dsh plugin --profile desktop remove dsh-hunyi
 - 原则提取原文/出处/可操作表述/偏离信号/复查点；自动偏离信号标“待人工校准”
 - 只替换带 `来源：思源` 的受管条目，保留手工条目；缺失的固定原则来源会跳过并在预览中列出
 - 人工校准的原则字段与项目状态/下一步/卡点/较新更新时间在后续同步中保留
+- 来源支持 `--tool-path` / `--project-dir` / `--principle-path` 覆盖，或 `$DSH_HOME/hunyi/state/sync-sources.json`
 - 预览 → 确认 → 备份 → 写入 → 读回；不改动思源笔记本身
 
-### 周回顾与升级提案
+### 审计、周回顾与升级
 
 ```bash
+./bin/hunyi audit import --days 30             # 导入 OpenCode/思源本地会话元数据
 ./bin/hunyi review --dry-run --days 7         # 本地审计摘要预览
 ./bin/hunyi review --days 7                   # 写入 hunyi/log 摘要
 ./bin/hunyi review --days 7 --conclusion "..." # 同时写入 hunyi/review 结论
+./bin/hunyi upgrade --json --days 30          # 证据与提案 JSON（只读）
 ./bin/hunyi upgrade --dry-run --days 30       # 升级提案预览
 ./bin/hunyi upgrade --days 30                 # 仅把提案写入 hunyi/review
+./bin/hunyi upgrade --proposals p.json        # 合并外部/LLM 结构化提案
+./bin/hunyi upgrade apply p.json --dry-run    # 逐项应用预览
+./bin/hunyi upgrade apply p.json --id <id>    # 逐项确认应用（白名单 key、备份、读回）
 ```
 
+- `audit import` 只导入工具调用元数据，不导入参数、命令、结果文本或对话正文；`review` / `upgrade` 会自动尽力导入。
 - `review` 只读本地审计 JSONL 元数据与 `hunyi/projects` 状态，不读取对话正文。
-- `upgrade` 只提案，不自动修改 `core`/`skills`/`principles` 或任何配置。
+- `upgrade` 默认只提案，不自动修改 `core`/`skills`/`principles` 或任何配置；应用需逐项确认。
+
+### 看板、定时任务与帮助
+
+```bash
+./bin/hunyi dashboard --snapshot state.json    # 静态 HTML 看板 + 结构化状态快照
+./bin/hunyi dashboard --summary summary.json   # 带大模型总结（显示总结耗时 + 程序执行耗时）
+./bin/hunyi schedule install --job review --dry-run
+./bin/hunyi schedule install --job review      # macOS LaunchAgent 每周自动 review
+./bin/hunyi schedule status|remove [--job review|dashboard]
+./bin/hunyi help examples                      # 完整使用示例
+./bin/hunyi doctor --probe                     # 新会话验证用例
+```
+
+- 看板输出默认 `$DSH_HOME/hunyi/state/dashboard.html`，不修改 MemPalace；`--summary` 支持 `summaryDurationMs` / `summary` / `highlights` / `focus` / `risks` / `model`。
+- `schedule` 目前仅支持 macOS LaunchAgent。
 
 插件包自带的 `cordis.patch.yml` 会装配两行，因此标准安装命令本身就是完整安装过程：
 

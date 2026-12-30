@@ -6,6 +6,7 @@ import { test } from 'node:test'
 import { sink } from './helpers/mock-hub.mjs'
 import {
   extractPrincipleCandidates,
+  loadSyncSourcesConfig,
   mergePrincipleFields,
   mergeProjectFields,
   planSectionMerge,
@@ -13,6 +14,7 @@ import {
   readSiyuanProjects,
   readSiyuanTools,
   runSyncSiyuan,
+  SIYUAN_SYNC_SOURCES,
 } from '../dsh-hunyi/src/siyuan-sync.js'
 
 const TOOL_SEED = `# 浑仪 · 工具注册表（hunyi/tools）
@@ -495,4 +497,37 @@ test('readSiyuanProjects 在项目表缺失时抛出可读错误', async () => {
     },
   }
   await assert.rejects(() => readSiyuanTools(client), /思源工具表不存在/)
+})
+
+test('loadSyncSourcesConfig 支持状态文件与命令行来源覆盖', () => {
+  const fx = makeFixture()
+  const defaults = loadSyncSourcesConfig({ env: fx.env, dshHome: fx.dshHome })
+  assert.deepEqual(defaults.toolRegistryPaths, SIYUAN_SYNC_SOURCES.toolRegistryPaths)
+  assert.deepEqual(defaults.projectDirs, SIYUAN_SYNC_SOURCES.projectDirs)
+  assert.deepEqual(defaults.principlePaths, SIYUAN_SYNC_SOURCES.principlePaths)
+
+  const stateDir = path.join(fx.dshHome, 'hunyi', 'state')
+  mkdirSync(stateDir, { recursive: true })
+  writeFileSync(path.join(stateDir, 'sync-sources.json'), JSON.stringify({
+    toolRegistryPaths: ['/自定义/工具表'],
+    projectDirs: ['/自定义/项目'],
+    principlePaths: ['/自定义/原则'],
+  }))
+  const fromFile = loadSyncSourcesConfig({ env: fx.env, dshHome: fx.dshHome })
+  assert.deepEqual(fromFile.toolRegistryPaths, ['/自定义/工具表'])
+  assert.deepEqual(fromFile.projectDirs, ['/自定义/项目'])
+  assert.deepEqual(fromFile.principlePaths, ['/自定义/原则'])
+
+  const overridden = loadSyncSourcesConfig({
+    env: fx.env,
+    dshHome: fx.dshHome,
+    toolPaths: ['/CLI/工具'],
+    principlePaths: ['/CLI/原则A', '/CLI/原则B'],
+  })
+  assert.deepEqual(overridden.toolRegistryPaths, ['/CLI/工具'])
+  assert.deepEqual(overridden.projectDirs, ['/自定义/项目'])
+  assert.deepEqual(overridden.principlePaths, ['/CLI/原则A', '/CLI/原则B'])
+
+  writeFileSync(path.join(stateDir, 'sync-sources.json'), '{invalid')
+  assert.throws(() => loadSyncSourcesConfig({ env: fx.env, dshHome: fx.dshHome }), /无法解析/)
 })

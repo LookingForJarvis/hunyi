@@ -11,15 +11,15 @@
 | `inject` | 入口能稳定注入薄指针 |
 | `mcp` | 能连接 MemPalace MCP |
 | `gate` | 能在执行前拦截写入并要求确认 |
-| `audit` | 能自动记录调用元数据 |
+| `audit` | 能记录调用元数据（dsh 为实时插件审计；OpenCode/思源为本地会话元数据按需导入，非实时钩子） |
 
 ## 适配器矩阵
 
 | agent | 接入方式 | 能力声明 | 说明 |
 | --- | --- | --- | --- |
 | **dsh** | 插件：`systemPrompt.section()` + mcp-client + `tools/pre-execute` + 审计 | `inject` / `mcp` / `gate` / `audit` 全有 | 主载体与总装配器 |
-| **OpenCode** | 全局/项目 `AGENTS.md` 托管块 + MCP 配置 + `permissions` 写门禁 | `inject` + `mcp` + `gate`；`audit` 暂无 | 规则更新无需改入口文件；托管块只放不超过 5 行的指针；写门禁由 OpenCode permissions 提供 |
-| **思源智能体** | `data/ai/AGENTS.md` 托管块 + 内核 API 配置 `ai.mcp.servers` + `ai.agent.approvalPolicy` | `inject` + `mcp` + `gate`；`audit` 暂无 | 写入工具 `confirm`、只读工具 `allow`；通过思源内核 API 修改，避免覆盖运行中的配置 |
+| **OpenCode** | `AGENTS.md` 托管块 + MCP 配置 + `permissions` 写门禁 + `/hunyi` 斜杠命令 | `inject` + `mcp` + `gate` + `audit`（本地会话库按需导入） | 规则更新无需改入口文件；托管块只放不超过 5 行的指针；写门禁由 OpenCode permissions 提供；支持 `opencode.jsonc` 局部改写并保留注释 |
+| **思源智能体** | `data/ai/AGENTS.md` 托管块 + 内核 API 配置 `ai.mcp.servers` + `ai.agent.approvalPolicy` | `inject` + `mcp` + `gate` + `audit`（本地会话目录按需导入） | 写入工具 `confirm`、只读工具 `allow`；通过思源内核 API 修改，避免覆盖运行中的配置 |
 | 其他 MCP 客户端 | 自行配置连接 `http://127.0.0.1:8765/mcp` | 按实际声明 | 不依赖 dsh 常驻；运行时直接连 hub |
 
 ## 托管块规范
@@ -38,13 +38,15 @@ OpenCode 等入口只改带标记的托管块，不覆盖用户已有内容；�
 
 ### 已实现的 OpenCode 薄适配
 
-- 命令：`hunyi setup opencode`（预览 → 确认 → 备份 → 写入 → 读回）；`--dry-run` 只预览，`--remove` 移除托管块与受管 permissions。
+- 命令：`hunyi setup opencode`（预览 → 确认 → 备份 → 写入 → 读回）；`--dry-run` 只预览，`--remove` 移除托管块、受管 permissions 与托管 `/hunyi` 命令。
 - 托管块：`~/.config/opencode/AGENTS.md`，只改标记区间；指针与 dsh 入口指针一致（4 行，≤5 行），不复制规则正文。
-- MCP：纯 JSON 配置下自动补齐/更新 `mcp.servers.mempalace`（remote，`http://127.0.0.1:8765/mcp`）；保留其他 MCP 服务与 headers/密钥。
-- 写门禁：`~/.config/opencode/opencode.json` 的 `permissions` 末尾追加受管规则：`mempalace_* → ask`（覆盖全部 MemPalace MCP 工具），以及按 hub `readOnlyHint` 生成的只读工具 `allow`。保留用户已有规则和其他配置字段；仅支持纯 JSON 配置（JSONC 不自动改写，避免丢注释）。
+- MCP：自动补齐/更新 `mcp.servers.mempalace`（remote，`http://127.0.0.1:8765/mcp`）；保留其他 MCP 服务与 headers/密钥。JSON 与 JSONC 均可自动改写；JSONC 用文本局部改写保留其余注释、格式与尾随逗号（被改写字段内部的注释会规范化）。
+- 写门禁：`opencode.json(c)` 的 `permissions` 末尾追加受管规则：`mempalace_* → ask`（覆盖全部 MemPalace MCP 工具），以及按 hub `readOnlyHint` 生成的只读工具 `allow`。保留用户已有规则和其他配置字段。
+- 斜杠命令：`~/.config/opencode/commands/hunyi.md`（带 `hunyi:managed` 标记），提供 `/hunyi` 入口路由；已存在非托管文件时不覆盖并报错。
 - 每次写入前备份到 `$DSH_HOME/hunyi/state/backups/opencode/`，并生成回执；`$DSH_HOME/hunyi/state/opencode-gate.json` 记录受管规则用于幂等更新/移除。
-- `hunyi doctor` 检查：托管块缺失/漂移/标记异常、`opencode.json(c)` 的 `mcp.servers.mempalace.url`、`permissions` 写门禁是否与当前 hub 工具清单一致。不自动改写 OpenCode 的 MCP 等配置。
-- 能力声明：`inject` + `mcp` + `gate`；`audit` 暂无。
+- 审计：`hunyi audit import --source opencode`（或 `all`）只读本地 OpenCode SQLite 会话库，提取 MemPalace 工具调用元数据并幂等追加到本地审计 JSONL；只保留时间/工具名/读写类别/门禁映射/结果/耗时/目标 key，不导入参数或结果文本。`review` / `upgrade` 会自动尽力导入。
+- `hunyi doctor` 检查：托管块缺失/漂移/标记异常、`opencode.json(c)` 的 `mcp.servers.mempalace.url`、`permissions` 写门禁是否与当前 hub 工具清单一致、`/hunyi` 命令是否安装。不自动改写 OpenCode 的 MCP 等配置。
+- 能力声明：`inject` + `mcp` + `gate` + `audit`（审计为本地会话库按需导入，非实时钩子）。
 
 ## 统一管理：适配器清单与 doctor
 
@@ -55,7 +57,7 @@ OpenCode 等入口只改带标记的托管块，不覆盖用户已有内容；�
 1. **status**：检查各 agent 的钩子是否存在、MCP 是否配置、门禁是否启用、版本是否匹配。
 2. **diff**：发现缺失或漂移时，只提出精确修改建议。
 3. **apply**：经用户确认后才改配置或托管块，并保留回滚记录。
-4. **probe**：提供新会话测试用例（读 `hunyi/core`、验证写拦截），不自动开新会话烧 token。
+4. **probe**：`hunyi doctor --probe` 输出可粘贴到新会话的测试用例（读 `hunyi/core`、验证写拦截等），不自动开新会话烧 token。
 
 ## 思源智能体适配
 
@@ -65,7 +67,8 @@ OpenCode 等入口只改带标记的托管块，不覆盖用户已有内容；�
 - **MCP**：通过思源内核 API（`/api/setting/patch`）在 `ai.mcp.servers` 登记/更新 `mempalace` HTTP MCP（`http://127.0.0.1:8765/mcp`，`trustToolAnnotations: true`），不直接改运行中的 `conf.json`。
 - **写门禁**：读取真实 MCP capabilities，按 hub `readOnlyHint` 写 `ai.agent.approvalPolicy.overrides`：写入/未知工具 `default: confirm`，只读工具 `default: allow`；保留其他工具的审批设置。
 - **安全**：预览 → 确认 → 备份（`conf.json` 与 `AGENTS.md`）→ API/文件写入 → 读回；受管服务 ID 与 override keys 存在 `$DSH_HOME/hunyi/state/siyuan-adapter.json`，`--remove` 只清理自己管理的部分。
-- **能力声明**：`inject` + `mcp` + `gate`；`audit` 暂无。
+- **审计**：`hunyi audit import --source siyuan`（或 `all`）只读思源本地会话目录中的 MemPalace 工具调用元数据并幂等追加到本地审计 JSONL；不导入参数、结果文本或对话正文。
+- **能力声明**：`inject` + `mcp` + `gate` + `audit`（审计为本地会话目录按需导入，非实时钩子）。
 
 ### 从思源同步 tools / projects / principles（只读识别）
 
@@ -75,6 +78,7 @@ OpenCode 等入口只改带标记的托管块，不覆盖用户已有内容；�
 - **projects**：读取 `/项目` 的直接子文档（跳过无正文的目录容器，提取名称、状态、摘要、下一步、卡点、最近更新）。
 - **principles**：读取固定原则笔记 `格言`、`为人处事的准则`、`个人素养与思维方法培养`、`笔记目录结构设计`；提取原文/出处/可操作表述/偏离信号/复查点，自动偏离信号标“待人工校准”。
 - **字段保留**：已人工校准的原则字段（可操作表述/偏离信号/复查点）与项目人工维护的状态/下一步/卡点/较新更新时间在重新同步时保留；思源文档显式写出的下一步/卡点优先更新。
+- **来源配置**：支持 `--tool-path` / `--project-dir` / `--principle-path` 覆盖来源（可重复），或在 `$DSH_HOME/hunyi/state/sync-sources.json` 配置 `toolRegistryPaths` / `projectDirs` / `principlePaths`。
 - **写入安全**：只替换带 `来源：思源` 的受管条目，手工条目保留；预览 → 一次性确认 → 备份 → 写入 → 读回；不改动思源笔记本身。支持 `--dry-run`、`--yes`、`--only tools|projects|principles`；缺失的固定原则来源跳过并在预览中报告。
 
 思源笔记本身仍是素材与人类阅读界面，不是运行时 SSOT；浑仪规则不复制进笔记，运行时以 MemPalace `hunyi/*` 为准。

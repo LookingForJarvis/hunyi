@@ -21,6 +21,12 @@ export const SEED_DEFINITIONS = Object.freeze([
     file: 'skills-project-agenda.md',
     title: '共享 Skill：project-agenda',
   }),
+  Object.freeze({
+    key: 'hunyi/skills/hunyi-upgrade',
+    room: 'technical',
+    file: 'skills-hunyi-upgrade.md',
+    title: '共享 Skill：hunyi-upgrade',
+  }),
   Object.freeze({ key: 'hunyi/principles', room: 'technical', file: 'principles.md', title: '原则' }),
   Object.freeze({ key: 'hunyi/tools', room: 'technical', file: 'tools.md', title: '工具注册表' }),
   Object.freeze({ key: 'hunyi/projects', room: 'technical', file: 'projects.md', title: '项目与待办' }),

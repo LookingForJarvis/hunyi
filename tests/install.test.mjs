@@ -78,8 +78,8 @@ test('从已有 hub 执行安装：标准命令装插件、只补缺失种子、
   assert.deepEqual(runnerCalls[0].args, ['plugin', '--profile', 'desktop', 'add', PACKAGE_DIR])
   assert.equal(runnerCalls[0].options.env.DSH_HOME, dshHome)
 
-  assert.equal(hub.calls.add.length, 7)
-  assert.equal(hub.drawers.length, 8)
+  assert.equal(hub.calls.add.length, 8)
+  assert.equal(hub.drawers.length, 9)
   assert.equal(hub.drawers[0].metadata.source_file, 'core')
   assert.equal(hub.drawers[0].content_preview, '# existing core')
   assert.ok(hub.calls.add.some((args) => args.source_file === 'hunyi/skills/personal-toolbox'))
@@ -93,14 +93,14 @@ test('从已有 hub 执行安装：标准命令装插件、只补缺失种子、
   assert.ok(result.receipt && existsSync(result.receipt))
   const receipt = JSON.parse(readFileSync(result.receipt, 'utf8'))
   assert.equal(receipt.kind, 'install')
-  assert.equal(receipt.seeded.length, 7)
+  assert.equal(receipt.seeded.length, 8)
   assert.equal(receipt.actions.some((action) => action.id === 'plugin'), true)
   assert.match(out.text, /dsh 插件安装完成/)
   assert.match(out.text, /安装完成/)
   assert.match(out.text, /安装回执/)
 })
 
-test('全新机器执行路径：uv 安装 MemPalace、启动 hub、装插件、写入全部 8 个种子', async () => {
+test('全新机器执行路径：uv 安装 MemPalace、启动 hub、装插件、写入全部 9 个种子', async () => {
   const { env, dshHome, home } = makeEnv()
   const hub = createMockHub({ healthy: false })
   const runnerCalls = []
@@ -145,8 +145,8 @@ test('全新机器执行路径：uv 安装 MemPalace、启动 hub、装插件、
   assert.equal(result.code, 0)
   assert.ok(runnerCalls.some((call) => call.args[0] === 'tool' && call.args[1] === 'install'))
   assert.ok(runnerCalls.some((call) => call.args[0] === 'plugin' && call.args[1] === '--profile'))
-  assert.equal(hub.calls.add.length, 8)
-  assert.equal(hub.drawers.length, 8)
+  assert.equal(hub.calls.add.length, 9)
+  assert.equal(hub.drawers.length, 9)
   assert.equal(result.actions.some((action) => action.id === 'mempalace'), true)
   assert.equal(result.actions.some((action) => action.id === 'hub-start'), true)
 

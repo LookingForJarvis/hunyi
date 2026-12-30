@@ -10,7 +10,13 @@ import {
   runReview,
   summarizeAudit,
 } from '../dsh-hunyi/src/review.js'
-import { runUpgrade } from '../dsh-hunyi/src/upgrade.js'
+import {
+  applyUpgradeProposals,
+  buildLineDiff,
+  loadProposalsFile,
+  normalizeProposal,
+  runUpgrade,
+} from '../dsh-hunyi/src/upgrade.js'
 
 const SEEDS = {
   'hunyi/core': '# 浑仪 · 核心定义\n\n## 数据索引\n- hunyi/core\n',
@@ -247,4 +253,192 @@ test('runUpgrade 生成提案只写 hunyi/review，不修改 core/skills/princip
     yes: true, stdout: sink(),
   })
   assert.equal(idempotent.changed, false)
+})
+
+test('提案文件校验：必需字段、重复 id 与 apply.key 白名单', () => {
+  const valid = normalizeProposal({
+    id: 'update-core',
+    source: 'hunyi/log',
+    finding: '发现',
+    proposal: '建议',
+    diff: '差异',
+    risk: '低',
+    apply: { key: 'hunyi/core', content: '# 新内容\n' },
+  })
+  assert.equal(valid.apply.key, 'hunyi/core')
+  assert.equal(normalizeProposal({ id: 'skill', source: 's', finding: 'f', proposal: 'p', diff: 'd', risk: 'r', apply: { key: 'hunyi/skills/hunyi-upgrade', content: 'x' } }).apply.key, 'hunyi/skills/hunyi-upgrade')
+  assert.throws(() => normalizeProposal({ id: 'bad', source: 's', finding: 'f', proposal: 'p', diff: 'd', risk: 'r', apply: { key: '../etc/passwd', content: 'x' } }), /不在允许范围/)
+  assert.throws(() => normalizeProposal({ id: 'bad-key', source: 's', finding: 'f', proposal: 'p', diff: 'd', risk: 'r', apply: { key: 'hunyi/other', content: 'x' } }), /不在允许范围/)
+  assert.throws(() => normalizeProposal({ id: 'no-content', source: 's', finding: 'f', proposal: 'p', diff: 'd', risk: 'r', apply: { key: 'hunyi/core', content: '  ' } }), /apply\.content/)
+  assert.throws(() => normalizeProposal({ id: 'missing', source: 's' }), /缺少有效字段/)
+  assert.throws(() => normalizeProposal({ id: 'bad id!', source: 's', finding: 'f', proposal: 'p', diff: 'd', risk: 'r' }), /只能包含/)
+})
+
+test('loadProposalsFile 读取数组或 proposals 对象并拒绝重复 id', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'hunyi-proposals-'))
+  const file = path.join(root, 'proposals.json')
+  writeFileSync(file, JSON.stringify({
+    proposals: [{ id: 'p1', source: 's', finding: 'f', proposal: 'p', diff: 'd', risk: '低' }],
+  }))
+  const loaded = loadProposalsFile(file)
+  assert.equal(loaded.proposals.length, 1)
+  writeFileSync(file, JSON.stringify([
+    { id: 'dup', source: 's', finding: 'f', proposal: 'p', diff: 'd', risk: '低' },
+    { id: 'dup', source: 's', finding: 'f', proposal: 'p', diff: 'd', risk: '低' },
+  ]))
+  assert.throws(() => loadProposalsFile(file), /重复/)
+  writeFileSync(file, '{broken')
+  assert.throws(() => loadProposalsFile(file), /不是有效 JSON/)
+  assert.throws(() => loadProposalsFile(path.join(root, 'missing.json')), /无法读取/)
+})
+
+test('runUpgrade 合并外部提案并支持 --json 证据输出', async () => {
+  const fx = makeFixture({ auditLines: SAMPLE_AUDIT })
+  const now = new Date(2026, 11, 31, 12, 0, 0)
+  const proposalFile = path.join(fx.root, 'proposals.json')
+  writeFileSync(proposalFile, JSON.stringify({
+    proposals: [{
+      id: 'llm-core-refine',
+      source: 'hunyi/log 周回顾 + 原则偏离',
+      finding: '核心定义未说明审计导入',
+      proposal: '在 hunyi/core 增加审计导入说明',
+      diff: 'hunyi/core：新增一行说明',
+      risk: '低：只提案，应用前需逐项确认',
+      apply: { key: 'hunyi/core', content: `${SEEDS['hunyi/core']}\n- 外部审计通过 hunyi audit import 导入\n` },
+    }],
+  }))
+  const jsonOut = sink()
+  const evidence = await runUpgrade({
+    env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, now, days: 30, json: true, proposalFile, stdout: jsonOut,
+  })
+  assert.equal(evidence.json, true)
+  assert.equal(evidence.changed, false)
+  const parsed = JSON.parse(jsonOut.text)
+  assert.equal(parsed.days, 30)
+  assert.equal(parsed.counts.projects, 2)
+  assert.ok(parsed.proposals.some((item) => item.id === 'llm-core-refine' && item.apply.key === 'hunyi/core'))
+  assert.ok(parsed.proposals.some((item) => item.id === 'principles-empty'))
+  assert.equal(fx.calls.filter((call) => call.name === 'mempalace_update_drawer').length, 0)
+
+  const out = sink()
+  const applied = await runUpgrade({
+    env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, now, days: 30, proposalFile, dryRun: true, stdout: out,
+  })
+  assert.equal(applied.proposals[0].id, 'llm-core-refine')
+  assert.match(out.text, /合并外部提案：1 条/)
+  assert.match(out.text, /可应用目标：hunyi\/core/)
+  const wrote = await runUpgrade({
+    env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, now, days: 30, proposalFile, yes: true, stdout: sink(),
+  })
+  assert.equal(wrote.changed, true)
+  assert.match(fx.keyToDrawer('hunyi/review').content, /llm-core-refine/)
+  assert.match(fx.keyToDrawer('hunyi/review').content, /可应用目标：hunyi\/core/)
+  // 提案阶段不修改规则正文
+  assert.equal(fx.keyToDrawer('hunyi/core').content, SEEDS['hunyi/core'])
+})
+
+test('buildLineDiff 统计增删行并生成预览', () => {
+  const diff = buildLineDiff('a\nb\nc\n', 'a\nB\nc\nd\n')
+  assert.equal(diff.added, 2)
+  assert.equal(diff.removed, 1)
+  assert.equal(diff.unchanged, 2)
+  assert.match(diff.preview, /- b/)
+  assert.match(diff.preview, /\+ B/)
+  assert.match(diff.preview, /\+ d/)
+  const truncated = buildLineDiff('a\n', `${'x\n'.repeat(30)}`, { maxLines: 5 })
+  assert.equal(truncated.truncated, true)
+  assert.match(truncated.preview, /还有 26 行变更/)
+})
+
+test('applyUpgradeProposals 逐项确认、备份、读回并在 review 记录应用', async () => {
+  const fx = makeFixture({ auditLines: SAMPLE_AUDIT })
+  const now = new Date(2026, 11, 31, 12, 0, 0)
+  const newCore = `${SEEDS['hunyi/core'].trimEnd()}\n- 新规则：先验证再行动\n`
+  const newPrinciples = `${SEEDS['hunyi/principles'].trimEnd()}\n### P-1 · 测试原则\n- 原文：测试\n`
+  const proposalFile = path.join(fx.root, 'apply.json')
+  writeFileSync(proposalFile, JSON.stringify({
+    proposals: [
+      {
+        id: 'apply-core',
+        source: '周回顾',
+        finding: '补充规则',
+        proposal: '更新核心定义',
+        diff: '新增一行',
+        risk: '低',
+        apply: { key: 'hunyi/core', content: newCore },
+      },
+      {
+        id: 'apply-principles',
+        source: '周回顾',
+        finding: '补充原则',
+        proposal: '更新原则条目',
+        diff: '新增一条',
+        risk: '中',
+        apply: { key: 'hunyi/principles', content: newPrinciples },
+      },
+      {
+        id: 'suggest-only',
+        source: '周回顾',
+        finding: '仅建议',
+        proposal: '人工处理',
+        diff: '无',
+        risk: '低',
+      },
+    ],
+  }))
+
+  const dryOut = sink()
+  const dry = await applyUpgradeProposals({
+    env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, now, proposalFile, dryRun: true, stdout: dryOut,
+  })
+  assert.equal(dry.dryRun, true)
+  assert.equal(dry.changed, false)
+  assert.deepEqual(dry.results.map((item) => item.action), ['would-apply', 'would-apply'])
+  assert.match(dryOut.text, /差异：\+1 \/ -0 行/)
+  assert.equal(fx.calls.filter((call) => call.name === 'mempalace_update_drawer').length, 0)
+
+  const confirmations = []
+  const out = sink()
+  const applied = await applyUpgradeProposals({
+    env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, now, proposalFile, stdout: out,
+    confirm: async (question) => {
+      confirmations.push(question)
+      return confirmations.length === 1
+    },
+  })
+  assert.equal(confirmations.length, 2)
+  assert.equal(applied.changed, true)
+  assert.deepEqual(applied.results.map((item) => item.action), ['applied', 'declined'])
+  assert.equal(fx.keyToDrawer('hunyi/core').content, newCore)
+  assert.equal(fx.keyToDrawer('hunyi/principles').content, SEEDS['hunyi/principles'])
+  assert.ok(applied.applied[0].backup && existsSync(applied.applied[0].backup))
+  assert.match(readFileSync(applied.applied[0].backup, 'utf8'), /核心定义/)
+  assert.ok(applied.receipt && existsSync(applied.receipt))
+  assert.match(fx.keyToDrawer('hunyi/review').content, /升级提案应用 · 2026-12-31/)
+  assert.match(fx.keyToDrawer('hunyi/review').content, /已应用：apply-core → hunyi\/core/)
+  assert.equal(applied.reviewRecord.key, 'hunyi/review')
+  assert.ok(existsSync(applied.reviewRecord.backup))
+  assert.equal(fx.calls.filter((call) => call.name === 'mempalace_update_drawer').length, 2)
+
+  // 指定 --id 应用剩余项；再次应用同一提案为 unchanged
+  const second = await applyUpgradeProposals({
+    env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, now, proposalFile, id: 'apply-principles', yes: true, stdout: sink(),
+  })
+  assert.equal(second.changed, true)
+  assert.equal(fx.keyToDrawer('hunyi/principles').content, newPrinciples)
+  const again = await applyUpgradeProposals({
+    env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, now, proposalFile, id: 'apply-principles', yes: true, stdout: sink(),
+  })
+  assert.equal(again.changed, false)
+  assert.deepEqual(again.results.map((item) => item.action), ['unchanged'])
+  await assert.rejects(
+    () => applyUpgradeProposals({ env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, now, proposalFile: path.join(fx.root, 'none.json'), stdout: sink() }),
+    /无法读取/,
+  )
+  const onlySuggest = path.join(fx.root, 'only-suggest.json')
+  writeFileSync(onlySuggest, JSON.stringify([{ id: 's', source: 's', finding: 'f', proposal: 'p', diff: 'd', risk: 'r' }]))
+  await assert.rejects(
+    () => applyUpgradeProposals({ env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, now, proposalFile: onlySuggest, stdout: sink() }),
+    /没有带 apply 的提案/,
+  )
 })

@@ -1,4 +1,4 @@
-# 浑仪 · 核心定义（hunyi/core）v1.2 · 2026-12-31
+# 浑仪 · 核心定义（hunyi/core）v1.3 · 2026-12-31
 
 > 单一事实来源（SSOT）。浑仪的规则、原则与运行状态只在这里写、只在这里改。
 > 各 agent 侧只留不超过 5 行的薄钩子指向本条；不在入口复制规则正文。外部笔记与仓库 docs/ 中的设计说明是讨论材料，冲突时以本条目及 `hunyi/*` 对应条目为准。
@@ -20,11 +20,11 @@
 
 ## 2. 架构：共享内核 + 薄适配器 + 统一管理
 - **共享内核（MemPalace）**：`hunyi/*` 规则、共享 skill 定义、原则、工具、项目、日志、回顾；唯一事实源。使用本机 HTTP hub `http://127.0.0.1:8765/mcp`，不启动第二个 stdio 写者。
-- **dsh 插件（主载体与总装配器）**：`dsh-hunyi` 负责注入入口指针、连接 MCP、写门禁、本地审计，并提供 `install / init / sync / review / upgrade / setup / doctor / help`；放指针与强制力，不放规则正文。
+- **dsh 插件（主载体与总装配器）**：`dsh-hunyi` 负责注入入口指针、连接 MCP、写门禁、本地审计，并提供 `install / init / sync / review / audit / upgrade / dashboard / schedule / setup / doctor / help`；放指针与强制力，不放规则正文。
 - **薄适配器**：每个 agent 只做接入，能力声明为 `inject` / `mcp` / `gate` / `audit`：
   - dsh：四项全有（强，`inject + mcp + gate + audit`）；
-  - OpenCode：`inject` + `mcp` + `gate`（写门禁由 OpenCode `permissions` 提供，`audit` 暂无）；
-  - 思源智能体：`inject` + `mcp` + `gate`（写门禁由 `ai.agent.approvalPolicy` 提供，`audit` 暂无）；
+  - OpenCode：`inject` + `mcp` + `gate` + `audit`（写门禁由 `permissions` 提供，托管块 + MCP + `/hunyi` 斜杠命令；`audit` 通过本地会话 SQLite 元数据按需导入 `hunyi audit import`，非实时钩子；支持 `opencode.jsonc` 局部改写并保留注释）；
+  - 思源智能体：`inject` + `mcp` + `gate` + `audit`（写门禁由 `ai.agent.approvalPolicy` 提供；`audit` 通过本地会话目录元数据按需导入，非实时钩子）；
   - 其他 MCP 客户端：运行时直接连 hub，不依赖 dsh 常驻，按实际声明能力。
 - **MCP 只是共享服务层**，不负责强制注入或写门禁；强制力在各适配器宿主原语（dsh 插件/OpenCode permissions/思源 approvalPolicy），不能强制的 agent 如实声明。
 - **管理层**：`bin/hunyi` 并入插件仓库，维护本地适配器清单，统一自检、差异检查、修复草案与回滚记录；修改配置文件仅改带标记的托管块、受管 permissions/approvalPolicy 或思源内核 API 配置，并需确认。
@@ -36,10 +36,11 @@
 - **L3 破坏性写入**：删除、覆盖、归档、批量替换、改写已有原则，逐次明确确认；结果不明不自动重试，先读回。
 - dsh 写门禁监听 `tools/pre-execute`：只读白名单从 hub 工具清单生成；任何非只读 `mcp__mempalace__*` 返回 `ask`；未识别工具默认 `ask`；无审批服务按 `deny`。门禁覆盖整个 MemPalace，不只 `hunyi/*`。
 - 不自动修改 `AGENTS.md`、外部笔记内容或 MemPalace 语义数据；`install / init / setup / sync / doctor apply` 也需预览、确认并保留回滚清单。
-- 周回顾从本地 JSONL 提炼摘要（`hunyi review`），经确认后写入 `hunyi/log` 候选；原始 JSONL 留在本机供回溯；结论可用 `--conclusion` 写入 `hunyi/review`。
+- 外部会话元数据：`hunyi audit import` 只读提取 OpenCode 本地会话库与思源智能体会话中的 MemPalace 工具调用元数据（时间/工具名/读写类别/门禁映射/结果/耗时/目标 key），按 `entryId` 幂等追加到本地审计 JSONL；不导入参数、命令、结果文本或对话正文。`review` / `upgrade` 会尽力自动导入（失败不阻断）。
+- 周回顾从本地 JSONL 提炼摘要（`hunyi review`），经确认后写入 `hunyi/log` 候选；原始 JSONL 留在本机供回溯；结论可用 `--conclusion` 写入 `hunyi/review`。macOS 可用 `hunyi schedule install --job review` 通过 LaunchAgent 每周自动运行确定性回顾摘要；`--job dashboard` 可定时生成看板。
 
 ## 4. 触发、复查点与偏离提醒
-- v0.1 使用显式口令：**新建项目、更新项目、周回顾、给建议、浑仪帮助**；不急着做隐式唤醒或斜杠命令。
+- 使用显式触发：dsh / 思源口令 **新建项目、更新项目、周回顾、给建议、浑仪帮助、浑仪升级**；OpenCode 可使用由 `hunyi setup opencode` 安装的 `/hunyi` 斜杠命令（入口路由，不复制规则正文）。不做隐式唤醒或实时监控。
 - 入口指针常驻，但 `hunyi/core` 等规则内容按触发读取，不要求每次会话无条件拉取。
 - **偏离提醒只在三个固定复查点**：新建项目、项目更新、周回顾。每次最多提醒一次，只针对当前动作相关的原则偏离信号；不监听 `agent/pre-step`，不做实时监控，不在每轮主动提醒。
 - 新建项目从起名字开始，一名到底；项目状态用状态字段表达，不靠标题；完成/归档是状态变化。
@@ -51,12 +52,13 @@
 | --- | --- | --- |
 | `personal-toolbox` | 静态能力面：我有哪些工具、怎么调、什么状态；本地软件、CLI、MCP、Skill、笔记插件、在线服务、模型/API 统一并列 | 运行时 SSOT 为 `hunyi/tools`；外部笔记中的工具表是素材与人类视图，v0.1 不自动回写 |
 | `project-agenda` | 动态项目与待办流：项目、任务、卡点、下一步、回顾；旧稿 `todo-palace` 作为历史别名，名称统一为 `project-agenda` | 只管项目/事，不维护工具表；需要选工具时引用 `personal-toolbox` |
-| 回顾/建议/帮助 | 周回顾、限定范围给建议、man 风格示例 | 默认只读，写入需确认；`hunyi review` 只汇总本地审计元数据 |
-| `hunyi-upgrade` | 高阶自我进化：从日志、回顾、素材与公开技术资料提炼改进提案（`hunyi upgrade`） | 只提案；确认后只写入 `hunyi/review`；不自动改 core/skills/principles/笔记/配置 |
+| 回顾/建议/帮助 | 周回顾、限定范围给建议、man 风格示例（`hunyi help [command|examples]`、`hunyi doctor --probe`） | 默认只读，写入需确认；`hunyi review` 只汇总本地审计元数据 |
+| `hunyi-upgrade` | 高阶自我进化：从日志、回顾、素材与公开技术资料提炼改进提案（`hunyi upgrade --json` 输出证据，`--proposals <file>` 合并 agent/LLM 结构化提案，`upgrade apply <file>` 逐项确认应用） | 默认只提案写入 `hunyi/review`；应用仅限白名单 `hunyi/*` key，逐项确认、备份、读回；不自动修改规则或配置 |
+| 看板（`hunyi dashboard`） | 读取 `hunyi/*` 渲染静态 HTML；`--snapshot` 输出结构化状态，`--summary` 传入大模型总结（含 `summaryDurationMs`），页面显示“看板加载时间 = 大模型总结 + 程序执行” | 只读 MemPalace；输出本机 HTML，不写回语义数据 |
 
-- 共享 skill 定义存放在 `hunyi/skills/<name>`，由各 agent 按需加载；插件与入口只留指针。
+- 共享 skill 定义存放在 `hunyi/skills/<name>`，由各 agent 按需加载；插件与入口只留指针。已含 `personal-toolbox`、`project-agenda`、`hunyi-upgrade`。
 - 工具表字段：名称、类别、用途、调用方式、状态、替代品、链接、初始化、自检、恢复、备注；工具状态流转（在用/闲置/已弃用/待评估）用属性表达，不删行，保证可回溯。
-- 思源只读同步（`hunyi sync siyuan`）：tools 读取 `/概念笔记(N)/工具/个人工具总管` 的属性视图；projects 读取 `/项目` 直接子文档；principles 读取固定原则笔记（`格言`、`为人处事的准则`、`个人素养与思维方法培养`、`笔记目录结构设计`），提取原文/出处/可操作表述/偏离信号/复查点。只替换带 `来源：思源` 的受管条目，保留手工条目，不改动思源笔记。
+- 思源只读同步（`hunyi sync siyuan`）：tools 读取 `/概念笔记(N)/工具/个人工具总管` 的属性视图；projects 读取 `/项目` 直接子文档；principles 读取固定原则笔记（`格言`、`为人处事的准则`、`个人素养与思维方法培养`、`笔记目录结构设计`），提取原文/出处/可操作表述/偏离信号/复查点。只替换带 `来源：思源` 的受管条目，保留手工条目，不改动思源笔记。来源可用 `--tool-path` / `--project-dir` / `--principle-path` 覆盖（可重复），或在 `$DSH_HOME/hunyi/state/sync-sources.json` 配置 `toolRegistryPaths` / `projectDirs` / `principlePaths`。
 - 原则条目可回溯到思源原文；自动提取的偏离信号如未校准会标“待人工校准”，需逐条确认后再作为硬性偏离提醒依据。人工校准字段（可操作表述/偏离信号/复查点）与项目人工维护的状态/下一步/卡点/较新更新时间会在重新同步时保留。
 - 更高层的编排/人格 agent 是未来平级客户端，不是浑仪上层；当前先只做浑仪。
 
@@ -80,3 +82,4 @@
 - v1.0 · 首版：由设计哲学整理而成。
 - v1.1 · 统一设计语言：确定 dsh 插件为主载体与总装配器；以共享内核 + 薄适配器 + 管理层替代单一钩子描述；明确写入分级与 dsh 写门禁；将“钩子强制写日志”改为“插件自动审计 + 周回顾确认入 MemPalace”；补充共享 skill 定义层、能力声明、外部笔记只读素材边界、AI 工具并列与自我进化确认边界；统一 Skill 名为 `personal-toolbox` 与 `project-agenda`。
 - v1.2 · 2026-12-31：同步实现进展——OpenCode 增加 permissions 写门禁（inject + mcp + gate）；思源智能体接入托管块、ai.mcp.servers 与 approvalPolicy（inject + mcp + gate）；新增思源只读同步（tools/projects/principles，固定来源与受管条目）；新增 `hunyi review`（审计摘要入 log，可写 review 结论）与 `hunyi upgrade`（只提案写入 review，不自动改规则）；明确固定原则来源与待校准偏离信号。
+- v1.3 · 2026-12-31：补全治理闭环——OpenCode/思源支持本地会话元数据审计导入（非实时钩子，接入 audit 能力）；OpenCode 支持 JSONC 局部改写与 `/hunyi` 斜杠命令；同步来源可配置（CLI 参数 + sync-sources.json）；新增 `hunyi audit import`、`hunyi dashboard`（含大模型总结+程序执行耗时）、`hunyi schedule`（macOS LaunchAgent 定时回顾/看板）、`hunyi upgrade --json/--proposals/apply`（证据 JSON、外部提案合并、逐项确认应用）、`hunyi doctor --probe`、`hunyi help examples`；共享 skill 增加 `hunyi-upgrade`。

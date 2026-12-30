@@ -1,8 +1,14 @@
 /**
  * hunyi upgrade：证据驱动的自我进化提案（只提案，不自动改规则）。
- * 从本地审计元数据与 hunyi/* 当前状态提取可验证的改进点，写入 hunyi/review 的
- * 「升级提案」记录；不修改 hunyi/core、skills、principles，需人工确认后再逐项评估。
+ * - 默认：从本地审计元数据与 hunyi/* 当前状态提取可验证的改进点，写入 hunyi/review；
+ * - --proposals <file>：合并 agent/LLM 生成的结构化提案（可带 apply.key/content）；
+ * - --json：输出证据与提案 JSON（供 agent 生成更完整的规则 diff）；
+ * - upgrade apply <file>：对带 apply 的提案逐项确认、备份、写入并读回校验。
+ * 不自动修改核心规则；应用也必须逐项确认。
  */
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { importExternalAudit } from './audit-import.js'
 import { confirmAction } from './confirm.js'
 import { checkHubHealth, createHubClient } from './hub.js'
 import { parseToolJson, writeReceipt } from './init.js'
@@ -18,6 +24,21 @@ import {
   summarizeAudit,
   writeLocalBackup,
 } from './review.js'
+
+const ALLOWED_STATIC_KEYS = new Set([
+  'hunyi/core',
+  'hunyi/principles',
+  'hunyi/tools',
+  'hunyi/projects',
+  'hunyi/log',
+  'hunyi/review',
+])
+
+export function isAllowedApplyKey(key) {
+  if (typeof key !== 'string') return false
+  if (ALLOWED_STATIC_KEYS.has(key)) return true
+  return /^hunyi\/skills\/[a-z0-9][a-z0-9-]{0,63}$/.test(key)
+}
 
 function countSectionEntries(content, heading) {
   const lines = String(content).split('\n')
@@ -65,7 +86,7 @@ export function buildUpgradeProposals({ stats, auditCount, coreCount, principles
       id: 'audit-empty',
       source: '本地审计 JSONL',
       finding: `最近 ${days} 天没有本地审计记录，可能是尚未使用 MemPalace 工具，或 dsh 插件/audit 未生效。`,
-      proposal: '运行 hunyi doctor --profile desktop 检查插件、审计目录与 hub，再在 dsh 里触发一次真实 MemPalace 读取/写入。',
+      proposal: '运行 hunyi doctor --profile desktop 检查插件、审计目录与 hub，再在 dsh 里触发一次真实 MemPalace 读取/写入；其他 agent 可运行 hunyi audit import 导入本地会话元数据。',
       diff: '本地审计：无记录 → 确认 dsh 插件与审计链路正常',
       risk: '低：仅检查与验证，不修改规则',
     })
@@ -103,6 +124,150 @@ export function buildUpgradeProposals({ stats, auditCount, coreCount, principles
   return proposals
 }
 
+function requireNonEmptyString(value, label, index) {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new ReviewError(`提案 ${index + 1} 缺少有效字段：${label}`)
+  }
+  return value.trim()
+}
+
+export function normalizeProposal(item, index = 0) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) {
+    throw new ReviewError(`提案 ${index + 1} 必须是对象`)
+  }
+  const id = requireNonEmptyString(item.id, 'id', index)
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(id)) {
+    throw new ReviewError(`提案 ${index + 1} 的 id 只能包含字母数字与 . _ -：${id}`)
+  }
+  const normalized = {
+    id,
+    source: requireNonEmptyString(item.source, 'source', index),
+    finding: requireNonEmptyString(item.finding, 'finding', index),
+    proposal: requireNonEmptyString(item.proposal, 'proposal', index),
+    diff: requireNonEmptyString(item.diff, 'diff', index),
+    risk: requireNonEmptyString(item.risk, 'risk', index),
+  }
+  if (item.apply !== undefined) {
+    if (!item.apply || typeof item.apply !== 'object' || Array.isArray(item.apply)) {
+      throw new ReviewError(`提案 ${id} 的 apply 必须是对象`)
+    }
+    const key = requireNonEmptyString(item.apply.key, 'apply.key', index)
+    if (!isAllowedApplyKey(key)) {
+      throw new ReviewError(`提案 ${id} 的 apply.key 不在允许范围：${key}`)
+    }
+    const content = item.apply.content
+    if (typeof content !== 'string' || !content.trim()) {
+      throw new ReviewError(`提案 ${id} 的 apply.content 必须是非空字符串`)
+    }
+    normalized.apply = { key, content }
+  }
+  return normalized
+}
+
+export function loadProposalsFile(file) {
+  if (!file || typeof file !== 'string') throw new ReviewError('缺少提案文件路径')
+  const resolved = path.resolve(file)
+  let raw
+  try {
+    raw = readFileSync(resolved, 'utf8')
+  } catch (error) {
+    throw new ReviewError(`无法读取提案文件 ${resolved}：${error?.message || String(error)}`)
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(raw)
+  } catch (error) {
+    throw new ReviewError(`提案文件不是有效 JSON：${error?.message || String(error)}`)
+  }
+  const list = Array.isArray(parsed) ? parsed : Array.isArray(parsed?.proposals) ? parsed.proposals : null
+  if (!list) throw new ReviewError('提案文件必须是数组或包含 proposals 数组的对象')
+  const proposals = []
+  const seen = new Set()
+  for (const [index, item] of list.entries()) {
+    const proposal = normalizeProposal(item, index)
+    if (seen.has(proposal.id)) throw new ReviewError(`提案 id 重复：${proposal.id}`)
+    seen.add(proposal.id)
+    proposals.push(proposal)
+  }
+  return { file: resolved, proposals }
+}
+
+export function buildLineDiff(oldText, newText, options = {}) {
+  const maxLines = options.maxLines ?? 24
+  const a = String(oldText ?? '').replace(/\n$/, '').split('\n')
+  const b = String(newText ?? '').replace(/\n$/, '').split('\n')
+  const n = a.length
+  const m = b.length
+  let ops = []
+  if (n * m > 400000) {
+    const counts = new Map()
+    for (const line of a) counts.set(line, (counts.get(line) || 0) + 1)
+    const addedLines = []
+    let removed = 0
+    for (const line of b) {
+      if (counts.get(line) > 0) counts.set(line, counts.get(line) - 1)
+      else addedLines.push(line)
+    }
+    for (const line of a) {
+      if (counts.get(line) > 0) {
+        removed += 1
+        counts.set(line, counts.get(line) - 1)
+      }
+    }
+    const previewLines = addedLines.slice(0, maxLines).map((line) => `+ ${line}`)
+    if (addedLines.length > maxLines) previewLines.push(`… 还有 ${addedLines.length - maxLines} 行变更`)
+    return {
+      added: addedLines.length,
+      removed,
+      unchanged: Math.min(n, m),
+      preview: previewLines.join('\n') || '（仅删除行，详情请查看备份）',
+      truncated: addedLines.length > maxLines,
+    }
+  }
+  const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1))
+  for (let i = n - 1; i >= 0; i -= 1) {
+    for (let j = m - 1; j >= 0; j -= 1) {
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1])
+    }
+  }
+  let i = 0
+  let j = 0
+  while (i < n && j < m) {
+    if (a[i] === b[j]) {
+      ops.push({ type: 'equal', line: a[i] })
+      i += 1
+      j += 1
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      ops.push({ type: 'remove', line: a[i] })
+      i += 1
+    } else {
+      ops.push({ type: 'add', line: b[j] })
+      j += 1
+    }
+  }
+  while (i < n) {
+    ops.push({ type: 'remove', line: a[i] })
+    i += 1
+  }
+  while (j < m) {
+    ops.push({ type: 'add', line: b[j] })
+    j += 1
+  }
+  const added = ops.filter((op) => op.type === 'add').length
+  const removed = ops.filter((op) => op.type === 'remove').length
+  const unchanged = ops.filter((op) => op.type === 'equal').length
+  const changed = ops.filter((op) => op.type !== 'equal')
+  const previewLines = changed.slice(0, maxLines).map((op) => `${op.type === 'add' ? '+' : '-'} ${op.line}`)
+  if (changed.length > maxLines) previewLines.push(`… 还有 ${changed.length - maxLines} 行变更`)
+  return {
+    added,
+    removed,
+    unchanged,
+    preview: previewLines.join('\n'),
+    truncated: changed.length > maxLines,
+  }
+}
+
 function renderProposalEntry({ heading, days, stats, proposals }) {
   const lines = [
     `### ${heading}`,
@@ -117,8 +282,16 @@ function renderProposalEntry({ heading, days, stats, proposals }) {
     lines.push(`- 建议：${item.proposal}`)
     lines.push(`- 差异预览：${item.diff}`)
     lines.push(`- 风险：${item.risk}`)
+    if (item.apply) {
+      lines.push(`- 可应用目标：${item.apply.key}（需先预览，再用 hunyi upgrade apply 逐项确认）`)
+    }
   })
   return lines.join('\n')
+}
+
+function serializeStats(stats) {
+  const { tools, targets, durationSum, durationCount, ...rest } = stats
+  return rest
 }
 
 export async function runUpgrade(options = {}) {
@@ -132,6 +305,13 @@ export async function runUpgrade(options = {}) {
   const dryRun = Boolean(options.dryRun)
   const yes = Boolean(options.yes)
 
+  if (options.importExternal !== false) {
+    try {
+      await importExternalAudit({ env, dshHome, now, days, ...(options.auditImportOptions || {}) })
+    } catch {
+      // 外部审计导入失败不阻断升级提案
+    }
+  }
   const { entries } = collectAuditEntries({ dshHome, now, days })
   const stats = summarizeAudit(entries)
   const hub = hubUrls(env, options.hubUrl)
@@ -152,9 +332,49 @@ export async function runUpgrade(options = {}) {
     logCount: countSectionEntries(drawers['hunyi/log'].content, '记录'),
     reviewCount: countSectionEntries(drawers['hunyi/review'].content, '记录'),
   }
-  const proposals = buildUpgradeProposals({ stats, auditCount: entries.length, days, ...counts })
+
+  const proposalFiles = [options.proposalFile, options.proposalsFile].filter(Boolean)
+  if (proposalFiles.length > 1) throw new ReviewError('一次只能传入一个提案文件')
+  const external = proposalFiles.length > 0 ? loadProposalsFile(proposalFiles[0]).proposals : []
+  const heuristic = buildUpgradeProposals({ stats, auditCount: entries.length, days, ...counts })
+  const seen = new Set()
+  const proposals = []
+  for (const item of [...external, ...heuristic]) {
+    if (seen.has(item.id)) continue
+    seen.add(item.id)
+    proposals.push(item)
+  }
+
+  if (options.json) {
+    const evidence = {
+      generatedAt: now.toISOString(),
+      days,
+      audit: { total: stats.total, ...serializeStats(stats) },
+      counts: {
+        core: counts.coreCount,
+        principles: counts.principlesCount,
+        tools: counts.toolsCount,
+        projects: counts.projectsCount,
+        log: counts.logCount,
+        review: counts.reviewCount,
+      },
+      proposals: proposals.map((item) => ({
+        id: item.id,
+        source: item.source,
+        finding: item.finding,
+        proposal: item.proposal,
+        diff: item.diff,
+        risk: item.risk,
+        ...(item.apply ? { apply: { key: item.apply.key, chars: item.apply.content.length } } : {}),
+      })),
+    }
+    stdout.write(`${JSON.stringify(evidence, null, 2)}\n`)
+    return { ok: true, code: 0, changed: false, json: true, evidence, proposals }
+  }
+
   stdout.write(`浑仪升级提案（只提案，不自动改规则；证据：最近 ${days} 天审计 ${entries.length} 条）\n`)
   stdout.write(`当前状态：principles ${counts.principlesCount} / tools ${counts.toolsCount} / projects ${counts.projectsCount} / log ${counts.logCount} / review ${counts.reviewCount}\n`)
+  if (external.length > 0) stdout.write(`合并外部提案：${external.length} 条（来自 ${proposalFiles[0]}）\n`)
   if (proposals.length === 0) {
     stdout.write('暂无升级提案：当前未发现需要提出的改进点。\n')
     return { ok: true, code: 0, changed: false, proposals: [] }
@@ -162,6 +382,7 @@ export async function runUpgrade(options = {}) {
   for (const [index, item] of proposals.entries()) {
     stdout.write(`\n${index + 1}. [${item.id}] ${item.proposal}\n`)
     stdout.write(`   来源：${item.source}\n   发现：${item.finding}\n   差异：${item.diff}\n   风险：${item.risk}\n`)
+    if (item.apply) stdout.write(`   可应用目标：${item.apply.key}（升级提案写入 hunyi/review 后，用 hunyi upgrade apply 逐项确认）\n`)
   }
 
   const heading = `升级提案 · ${formatLocalDate(now)}`
@@ -210,6 +431,7 @@ export async function runUpgrade(options = {}) {
       days,
       heading,
       proposalIds: proposals.map((item) => item.id),
+      externalProposals: external.map((item) => item.id),
       action: plan.action,
       backup,
       note: '只记录提案；未修改 core/skills/principles',
@@ -221,4 +443,136 @@ export async function runUpgrade(options = {}) {
   if (receipt) stdout.write(`回执：${receipt}\n`)
   stdout.write('完成：仅记录升级提案，未自动修改任何规则。\n')
   return { ok: true, code: 0, changed: true, proposals, written: [{ key: 'hunyi/review', drawerId: review.id, action: plan.action }], backup, receipt }
+}
+
+/**
+ * hunyi upgrade apply <file>：逐项确认应用带 apply 的提案（白名单 key，备份 + 读回）。
+ */
+export async function applyUpgradeProposals(options = {}) {
+  const env = options.env || process.env
+  const stdout = options.stdout || process.stdout
+  const dshHome = options.dshHome || resolveDshHome(env)
+  const fetchImpl = options.fetchImpl || globalThis.fetch
+  const now = options.now || new Date()
+  const dryRun = Boolean(options.dryRun)
+  const yes = Boolean(options.yes)
+  const { file, proposals: all } = loadProposalsFile(options.proposalFile)
+  let proposals = all.filter((item) => item.apply)
+  if (options.id) {
+    proposals = proposals.filter((item) => item.id === options.id)
+    if (proposals.length === 0) throw new ReviewError(`提案文件中没有匹配的可应用提案：${options.id}`)
+  }
+  if (proposals.length === 0) {
+    throw new ReviewError(`提案文件 ${file} 中没有带 apply 的提案`)
+  }
+
+  const hub = hubUrls(env, options.hubUrl)
+  const health = await checkHubHealth({ healthUrl: hub.healthUrl, timeoutMs: 2000, fetchImpl })
+  if (!health.ok) throw new ReviewError(`MemPalace hub 不可用（${hub.healthUrl}）：${health.error}`)
+  const client = createHubClient({ mcpUrl: hub.mcpUrl, healthUrl: hub.healthUrl, timeoutMs: 60000, fetchImpl })
+
+  stdout.write(`浑仪升级提案应用（逐项确认；来源：${file}）\n`)
+  const results = []
+  const applied = []
+  for (const [index, proposal] of proposals.entries()) {
+    const key = proposal.apply.key
+    const drawerId = await findHunyiDrawer(client, key)
+    const current = await readDrawerContent(client, drawerId)
+    const next = proposal.apply.content
+    const same = current.trim() === next.trim()
+    const diff = same ? null : buildLineDiff(current, next, { maxLines: options.maxDiffLines ?? 20 })
+    stdout.write(`\n${index + 1}. [${proposal.id}] → ${key}\n`)
+    stdout.write(`   说明：${proposal.proposal}\n`)
+    stdout.write(`   风险：${proposal.risk}\n`)
+    if (same) {
+      stdout.write('   目标内容已一致，无需应用。\n')
+      results.push({ id: proposal.id, key, action: 'unchanged' })
+      continue
+    }
+    stdout.write(`   差异：+${diff.added} / -${diff.removed} 行（${current.length} → ${next.length} 字符）\n`)
+    if (diff.preview) {
+      for (const line of diff.preview.split('\n')) stdout.write(`     ${line}\n`)
+    }
+    if (dryRun) {
+      results.push({ id: proposal.id, key, action: 'would-apply' })
+      continue
+    }
+    if (!yes) {
+      const confirm = options.confirm || ((question) => confirmAction(question, {
+        input: options.input || process.stdin,
+        output: options.output || process.stdout,
+      }))
+      const accepted = await confirm(`\n确认把提案 ${proposal.id} 应用到 ${key}？（将先备份并读回校验）[y/N] `)
+      if (!accepted) {
+        stdout.write('   未确认，跳过该提案。\n')
+        results.push({ id: proposal.id, key, action: 'declined' })
+        continue
+      }
+    }
+    const backup = writeLocalBackup(dshHome, key, current, now, 'upgrade-apply')
+    const result = await client.callTool('mempalace_update_drawer', {
+      drawer_id: drawerId,
+      content: next,
+    })
+    const payload = parseToolJson(result, 'mempalace_update_drawer')
+    if (payload.success === false) throw new ReviewError(`${key} 写入失败：${payload.error || '未知错误'}`)
+    const readback = await readDrawerContent(client, drawerId)
+    if (readback.trim() !== next.trim()) throw new ReviewError(`${key} 写入后读回校验失败`)
+    stdout.write(`   已写入并读回校验：${key}\n   备份：${backup}\n`)
+    const record = { id: proposal.id, key, action: 'applied', backup, beforeChars: current.length, afterChars: next.length }
+    results.push(record)
+    applied.push(record)
+  }
+
+  if (dryRun) {
+    stdout.write('\n[dry-run] 未写入任何数据，也未修改规则。\n')
+    return { ok: true, code: 0, dryRun: true, changed: false, results }
+  }
+
+  let reviewRecord = null
+  if (applied.length > 0 && options.recordReview !== false) {
+    const heading = `升级提案应用 · ${formatLocalDate(now)}`
+    const lines = [
+      `### ${heading}`,
+      ...applied.map((item) => `- 已应用：${item.id} → ${item.key}（${item.beforeChars} → ${item.afterChars} 字符）`),
+      '- 说明：逐项确认后应用；写入前已备份，写入后已读回校验。',
+      '- 来源：hunyi upgrade apply',
+    ]
+    const reviewId = await findHunyiDrawer(client, 'hunyi/review')
+    const reviewCurrent = await readDrawerContent(client, reviewId)
+    const reviewPlan = planRecordMerge(reviewCurrent, {
+      placeholder: '（暂无周回顾记录）',
+      entryHeading: heading,
+      entryText: lines.join('\n'),
+    })
+    if (reviewPlan.changed) {
+      const reviewBackup = writeLocalBackup(dshHome, 'hunyi/review', reviewCurrent, now, 'upgrade-apply')
+      const update = await client.callTool('mempalace_update_drawer', {
+        drawer_id: reviewId,
+        content: reviewPlan.content,
+      })
+      const payload = parseToolJson(update, 'mempalace_update_drawer')
+      if (payload.success === false) throw new ReviewError(`hunyi/review 写入失败：${payload.error || '未知错误'}`)
+      const readback = await readDrawerContent(client, reviewId)
+      if (readback.trim() !== reviewPlan.content.trim()) throw new ReviewError('hunyi/review 写入后读回校验失败')
+      reviewRecord = { key: 'hunyi/review', drawerId: reviewId, action: reviewPlan.action, backup: reviewBackup }
+      stdout.write(`\n已记录应用到 hunyi/review（${reviewPlan.action}）；备份：${reviewBackup}\n`)
+    }
+  }
+
+  const receipt = writeReceipt(
+    dshHome,
+    'upgrade-apply',
+    {
+      kind: 'upgrade-apply',
+      proposalFile: file,
+      results,
+      applied: applied.map((item) => ({ id: item.id, key: item.key, backup: item.backup })),
+      reviewRecord,
+    },
+    { now },
+  )
+  stdout.write(`\n完成：应用 ${applied.length} 项，跳过/未确认 ${results.filter((item) => item.action === 'declined').length} 项，已一致 ${results.filter((item) => item.action === 'unchanged').length} 项。\n`)
+  if (receipt) stdout.write(`回执：${receipt}\n`)
+  return { ok: true, code: 0, changed: applied.length > 0, results, applied, reviewRecord, receipt }
 }
