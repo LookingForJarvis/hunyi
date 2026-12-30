@@ -4,30 +4,91 @@
 
 > 当前状态：v0.1 开发中。第一批已实现 `dsh-hunyi` 插件运行时（入口指针、MCP 装配、写门禁、本地审计）与 `hunyi help` / `hunyi doctor`；`setup` / `init` 待下一批实现。
 
-## 快速开始（开发）
+## 快速开始
+
+### 开发与测试
 
 ```bash
 npm test                 # 单元测试（Node 内置 test runner，零依赖）
-node bin/hunyi help      # 管理命令帮助
-node bin/hunyi doctor    # 只读自检：插件、MCP、hub、白名单、审计、适配器
 ```
 
 ### 安装 dsh 插件（标准命令）
 
-`dsh-hunyi` 是标准 dsh 组合包，安装只需要 dsh 自带命令，不需要额外配置脚本：
+`dsh-hunyi` 是标准 dsh 组合包，安装只需要 dsh 自带命令，不需要额外配置脚本。
+
+先确保 `dsh` 在 PATH 中（桌面端 CLI 位于 `/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh`，可链接到 `~/.local/bin/dsh`），然后在仓库根目录执行：
 
 ```bash
-# 在仓库根目录；dsh 已在 PATH（~/.local/bin/dsh）
 dsh plugin --profile desktop add ./dsh-hunyi
-
-# 检查安装
 node bin/hunyi doctor --profile desktop
 ```
 
 - 桌面端实际启动的是 `desktop` profile；隔离验证时也可以用 `dsh plugin --profile hunyi add ./dsh-hunyi`。
-- 插件包自带的 `cordis.patch.yml` 已包含 MemPalace MCP、入口指针、写门禁与审计配置，安装即生效；`hunyi setup` 不需要参与安装。
+- 插件包自带的 `cordis.patch.yml` 已包含 MemPalace MCP、入口指针、写门禁与审计配置，安装即生效；安装不依赖 `hunyi setup`。
 - 安装或更新后重启一次 dsh 桌面端。
 - 卸载/回滚：`dsh plugin --profile desktop remove dsh-hunyi`。
+
+## 使用方式
+
+### 命令行（hunyi CLI）
+
+在仓库根目录运行：
+
+```bash
+node bin/hunyi help                          # 查看帮助
+node bin/hunyi --version                     # 查看版本
+node bin/hunyi doctor                        # 自检默认 hunyi profile
+node bin/hunyi doctor --profile desktop      # 自检桌面端 profile
+node bin/hunyi doctor --profile desktop --json
+```
+
+`doctor` 是只读自检，检查：
+
+- dsh CLI 与版本
+- profile 中的插件安装
+- `--dump-config` 组合配置（`desktop` profile 由 Electron 独占时回退读取安装包 patch，会标为盲区）
+- MemPalace hub 健康（默认 `http://127.0.0.1:8765/healthz`）
+- 只读白名单版本与本地缓存
+- 本地审计目录可写性与本月日志
+- 适配器清单与能力声明
+
+输出分为 **正常 / 异常 / 盲区**：全部正常或仅有盲区时退出码为 `0`，存在异常为 `1`，参数或执行错误为 `2`。
+
+常用选项：
+
+```bash
+node bin/hunyi doctor --profile <name>        # 指定 profile，默认 hunyi
+node bin/hunyi doctor --hub-url <url>         # 指定 hub 基地址
+node bin/hunyi doctor --audit-dir <dir>       # 指定检查的审计目录
+```
+
+本地审计日志默认写入 `$DSH_HOME/hunyi/logs/YYYY-MM.jsonl`，只记录元数据，不记录工具参数正文、查询词或对话内容。
+
+### dsh 会话内使用
+
+安装或更新后先退出并重新打开 dsh 桌面端，然后**新建会话**（旧会话可能没有新的入口指针）。
+
+插件会自动注入 4 行“浑仪”入口指针，并装配 MemPalace MCP 客户端。无需手动调用工具，直接对 agent 说触发口令即可：
+
+| 触发口令 | 用途 |
+| --- | --- |
+| `浑仪帮助` | 让 agent 说明浑仪当前能力与用法 |
+| `新建项目` | 新建项目条目 |
+| `更新项目` | 更新项目状态、下一步、卡点 |
+| `周回顾` | 汇总项目与日志，给出回顾建议 |
+| `给建议` | 基于进行中项目给建议 |
+
+验证入口指针是否生效，可以在新会话中直接说：
+
+```text
+读一下 hunyi/core，确认浑仪入口指针已生效
+```
+
+预期链路：agent 命中触发 → 按需加载 MemPalace 工具（`mcp__mempalace__load_tools`）→ 读取 `hunyi/core` → 按索引继续读取。
+
+写入门禁会自动生效：只读的 MemPalace 工具调用直接放行；非只读调用（写入、更新、删除等）会弹出确认，未确认不会执行。只读白名单来自 hub 的 `tools/list` 与 `readOnlyHint`；白名单不可用时按 fail-closed 处理。
+
+> 当前 v0.1 第一批已具备：入口指针、MemPalace MCP 读取/写门禁、本地审计、`help`/`doctor`。`hunyi setup`、`hunyi init`、种子数据（`hunyi/skills`、`hunyi/projects` 等）和 OpenCode 托管块适配将在下一批实现；在此之前 `新建项目` 等完整流程可能只能部分运行。
 
 ## 文档
 
