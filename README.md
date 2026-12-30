@@ -2,7 +2,15 @@
 
 浑仪是运行在本地多个 agent 之间的**规则与项目治理层**：以 **MemPalace 为唯一事实源（SSOT）**，以 **dsh 插件为主载体与总装配器**，其他 agent 通过薄适配器接入。
 
-> 当前状态：设计阶段。技术方案评审通过后再开始实现；本轮仅初始化仓库与开发约定。
+> 当前状态：v0.1 开发中。第一批已实现 `dsh-hunyi` 插件运行时（入口指针、MCP 装配、写门禁、本地审计）与 `hunyi help` / `hunyi doctor`；`setup` / `init` 待下一批实现。
+
+## 快速开始（开发）
+
+```bash
+npm test                 # 单元测试（Node 内置 test runner，零依赖）
+node bin/hunyi help      # 管理命令帮助
+node bin/hunyi doctor    # 只读自检：插件、MCP、hub、白名单、审计、适配器
+```
 
 ## 文档
 

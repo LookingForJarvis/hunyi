@@ -1,0 +1,64 @@
+# dsh-hunyi
+
+浑仪的 dsh 插件（主载体与总装配器）：注入薄入口指针、装配 MemPalace MCP 客户端、提供写门禁与本地审计。
+
+> v0.1 开发中：第一批已实现插件运行时与 `hunyi help` / `hunyi doctor`；`setup` / `init` 将在下一批实现。规则正文不存放在本包，运行时以 MemPalace `hunyi/*` 为唯一事实源。
+
+## 安装
+
+在 `hunyi-source` 仓库根目录执行（外部命令完成最小引导）：
+
+```bash
+dsh plugin --profile hunyi add ./dsh-hunyi
+```
+
+`cordis.patch.yml` 会装配两行：
+
+- `hunyi-mempalace`：`@deepseek-ai/dsh-mcp-client`，`streamable-http` 连接 `http://127.0.0.1:8765/mcp`，`on-demand` 工具加载、自动重连、启动失败不阻塞。
+- `hunyi`：本插件，默认启用入口指针、写门禁与本地审计。
+
+只连接本机已有 MemPalace HTTP hub，不启动第二个 stdio 写者。hub 离线不会阻止 dsh 启动。
+
+## 运行时行为
+
+### 入口指针
+
+`systemPrompt.section()` 注入 4 行指针（名称 `hunyi:pointer`，顺序 3050），不复制规则正文。
+
+### 写门禁
+
+- 监听 `tools/pre-execute`，仅处理 `mcp__mempalace__*`。
+- 只读白名单从 hub 的 `tools/list` 动态生成，只信任 `annotations.readOnlyHint === true`；`mcp__mempalace__load_tools` 视为只读。
+- 白名单之外的调用返回 `{ kind: 'ask', reason, displayReason }`；未知工具默认 ask。
+- 保留下游已有的 `deny` / `cancel` / `ask`，不覆盖宿主其他策略。
+- 刷新失败时保留 last-known-good 缓存；从未加载成功时 fail-closed（ask），由 dsh 审批通道决定是否放行；没有审批服务时由宿主拒绝。
+- 白名单缓存：`$DSH_HOME/hunyi/state/whitelist.json`。
+
+### 本地审计
+
+- 默认路径：`$DSH_HOME/hunyi/logs/YYYY-MM.jsonl`，按月追加，不自动删除。
+- 只记录元数据：`ts`、`agent`、`session`、`tool`、`kind`（read/write）、`gate`、`policy`、`result`、`errorCode`、`durationMs`、`target`、`whitelistVersion`。
+- 不记录工具参数正文、对话内容、查询词或 KG 实体内容；`target` 只取安全的 wing/room/source_file/drawer_id 等标识。
+- 写入失败会输出 `[hunyi] 审计日志写入失败...`，不静默吞掉，也不中断工具调用。
+
+## 配置
+
+默认值见 `src/config.js` 与 `index.js` 的 Schemastery schema。可在 profile 的 `cordis.patch.yml` 按 `id: hunyi` 覆盖（注意 dsh 的 patch 会替换整行 `config`，不是深合并）：
+
+- `pointer.enabled` / `pointer.order`
+- `hub.mcpUrl` / `hub.healthUrl` / `hub.timeoutMs` / `hub.whitelistTtlMs` / `hub.whitelistRetryMs`
+- `gate.enabled` / `gate.targetPrefix`
+- `audit.enabled` / `audit.dir`
+
+## 开发与测试
+
+在仓库根目录：
+
+```bash
+npm test
+node bin/hunyi help
+node bin/hunyi doctor
+node bin/hunyi doctor --json
+```
+
+`doctor` 是只读自检：检查 dsh 版本、profile 插件安装、`--dump-config` 组合配置、hub 健康、白名单版本、审计目录与适配器能力声明，并输出“正常 / 异常 / 盲区”。存在异常时退出码为 1，仅盲区时为 0。
