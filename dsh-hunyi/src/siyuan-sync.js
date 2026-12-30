@@ -6,9 +6,10 @@
  * - 预览 → 确认 → 备份 → 写入 → 读回 → 回执；不修改思源笔记本身。
  */
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { confirmAction } from './confirm.js'
+import { uniqueBackupPath, writePrivateFile } from './fs-util.js'
 import { checkHubHealth, createHubClient } from './hub.js'
 import { parseToolJson, writeReceipt } from './init.js'
 import { hunyiStateDir, hubUrls, resolveDshHome } from './paths.js'
@@ -34,6 +35,7 @@ export class SyncError extends Error {
 export const SIYUAN_SYNC_SOURCES = Object.freeze({
   toolRegistryPaths: ['/概念笔记(N)/归档/工具旧稿/个人工具总管'],
   projectDirs: ['/项目'],
+  projectArchiveDirs: ['/项目/归档'],
   principlePaths: [
     '/主题知识(K)/我的/个人素养与思维方法培养/格言',
     '/主题知识(K)/我的/个人素养与思维方法培养/为人处事的准则',
@@ -63,6 +65,7 @@ export function loadSyncSourcesConfig(options = {}) {
   return {
     toolRegistryPaths: pick(options.toolPaths, 'toolRegistryPaths', SIYUAN_SYNC_SOURCES.toolRegistryPaths),
     projectDirs: pick(options.projectDirs, 'projectDirs', SIYUAN_SYNC_SOURCES.projectDirs),
+    projectArchiveDirs: pick(options.projectArchiveDirs, 'projectArchiveDirs', SIYUAN_SYNC_SOURCES.projectArchiveDirs),
     principlePaths: pick(options.principlePaths, 'principlePaths', SIYUAN_SYNC_SOURCES.principlePaths),
   }
 }
@@ -73,12 +76,18 @@ const PRINCIPLE_FIELDS = ['原文', '出处', '可操作表述', '偏离信号',
 const PRINCIPLE_REVIEW_POINTS = {
   '/主题知识(K)/我的/个人素养与思维方法培养/格言': '新建项目 / 项目更新 / 周回顾',
   '/主题知识(K)/我的/个人素养与思维方法培养/为人处事的准则': '新建项目 / 项目更新',
-  '/主题知识(K)/我的/个人素养与思维方法培养': '周回顾 / 给建议',
+  '/主题知识(K)/我的/个人素养与思维方法培养': '周回顾',
   '/主题知识(K)/我的/个人素养与思维方法培养/笔记目录结构设计': '项目更新 / 周回顾',
 }
 
 function sqlLiteral(value) {
   return `'${String(value).replace(/'/g, "''")}'`
+}
+
+/** LIKE 前缀字面量：只转义目录名中的 \、% 与 _，保留末尾通配符，配合 ESCAPE '\' 使用。 */
+function sqlLikePrefix(value, suffix = '/%') {
+  const escaped = String(value).replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_')
+  return `${sqlLiteral(`${escaped}${suffix}`)} ESCAPE '\\'`
 }
 
 function singleLine(value) {
@@ -147,6 +156,7 @@ export async function readSiyuanTools(client, options = {}) {
     const av = avData?.av || avData
     if (!av || !Array.isArray(av.keyValues)) throw new SyncError(`无法读取思源工具表：${hpath}`)
 
+    const countBefore = tools.length
     const rowMap = new Map()
     for (const kv of av.keyValues) {
       const keyName = kv?.key?.name
@@ -168,16 +178,18 @@ export async function readSiyuanTools(client, options = {}) {
         if (field === '名称') normalized[field] = name
         else if (fields[field]) normalized[field] = singleLine(fields[field])
       }
+      let docDefault = false
       if (!normalized['文档']) {
         const category = toolCategory({ 类别: normalized['类别'] })
         normalized['文档'] = category === '未分类'
           ? doc.hpath
           : toolDocHpath({ name, fields: { 类别: normalized['类别'] } })
+        docDefault = true
       }
       normalized['来源'] = `思源 ${doc.hpath}`
-      tools.push({ name, fields: normalized, sourcePath: doc.hpath, docId: doc.id })
+      tools.push({ name, fields: normalized, docDefault, sourcePath: doc.hpath, docId: doc.id })
     }
-    sources.push({ hpath: doc.hpath, avId: match[1], count: tools.length })
+    sources.push({ hpath: doc.hpath, avId: match[1], count: tools.length - countBefore })
   }
   return { tools, sources }
 }
@@ -222,8 +234,8 @@ function findDeclaredField(kramdown, keywords) {
 
 function deriveStatus(title, kramdown, hpath) {
   if (/归档/.test(title) || /\/归档(?:\/|$)/.test(hpath)) return '归档'
-  if (/完成/.test(title)) return '完成'
-  if (/已合并\s*main|已完成|已交付|里程碑/.test(kramdown)) return '完成'
+  if (/完成\s*$/.test(title)) return '完成'
+  if (/已合并\s*main|已完成|已交付/.test(kramdown)) return '完成'
   return '进行中'
 }
 
@@ -240,21 +252,33 @@ export async function readSiyuanProjects(client, options = {}) {
   const dirs = (options.projectDirs || SIYUAN_SYNC_SOURCES.projectDirs)
     .map((dir) => String(dir).replace(/\/+$/, ''))
     .filter(Boolean)
-  if (dirs.length === 0) return { projects: [], sources: [] }
+  const archiveDirs = (options.projectArchiveDirs ?? SIYUAN_SYNC_SOURCES.projectArchiveDirs ?? [])
+    .map((dir) => String(dir).replace(/\/+$/, ''))
+    .filter(Boolean)
+  if (dirs.length === 0 && archiveDirs.length === 0) return { projects: [], sources: [] }
 
   const likeClauses = dirs.map((dir) => {
-    const prefix = sqlLiteral(`${dir}/`)
-    const nested = sqlLiteral(`${dir}/%/%`)
-    const direct = sqlLiteral(`${dir}/%`)
+    const nested = sqlLikePrefix(dir, '/%/%')
+    const direct = sqlLikePrefix(dir, '/%')
     return `(hpath LIKE ${direct} AND hpath NOT LIKE ${nested})`
   })
-  const rows = await client.post('/api/query/sql', {
-    stmt: `SELECT id, hpath, content, updated FROM blocks WHERE type='d' AND (${likeClauses.join(' OR ')}) ORDER BY hpath LIMIT 500`,
+  for (const dir of archiveDirs) {
+    const nested = sqlLikePrefix(dir, '/%/%')
+    const direct = sqlLikePrefix(dir, '/%')
+    likeClauses.push(`(hpath LIKE ${direct} AND hpath NOT LIKE ${nested})`)
+  }
+  const rowsRaw = await client.post('/api/query/sql', {
+    stmt: `SELECT id, hpath, content, updated FROM blocks WHERE type='d' AND (${likeClauses.join(' OR ')}) ORDER BY hpath LIMIT 1000`,
   })
+  if (Array.isArray(rowsRaw) && rowsRaw.length >= 1000) {
+    throw new SyncError('思源项目文档超过 1000 篇（可能被截断）；请拆分项目目录或调整来源后再同步')
+  }
+  const configuredContainers = new Set([...dirs, ...archiveDirs])
+  const rows = (Array.isArray(rowsRaw) ? rowsRaw : []).filter((doc) => !configuredContainers.has(doc.hpath))
 
   const projects = []
   const skipped = []
-  for (const doc of Array.isArray(rows) ? rows : []) {
+  for (const doc of rows) {
     const title = singleLine(doc.content)
     if (!title) continue
     const kramdownData = await client.post('/api/block/getBlockKramdown', { id: doc.id })
@@ -267,9 +291,11 @@ export async function readSiyuanProjects(client, options = {}) {
     const declaredNext = findDeclaredField(kramdown, ['下一步'])
     const declaredBlocker = findDeclaredField(kramdown, ['卡点', '阻塞', 'blocker'])
     const updated = formatUpdated(doc.updated)
+    const archivedByPath = archiveDirs.some((dir) => doc.hpath.startsWith(`${dir}/`))
+    const status = archivedByPath ? '归档' : deriveStatus(title, kramdown, doc.hpath)
     const fields = {
       名称: title,
-      状态: deriveStatus(title, kramdown, doc.hpath),
+      状态: status,
       立项理由: summary,
       下一步: declaredNext || '待补充',
       卡点: declaredBlocker || '无',
@@ -280,14 +306,23 @@ export async function readSiyuanProjects(client, options = {}) {
       name: title,
       fields,
       declared: { 下一步: Boolean(declaredNext), 卡点: Boolean(declaredBlocker) },
+      archivedByPath,
       sourcePath: doc.hpath,
       docId: doc.id,
     })
   }
+  const isDirectChild = (hpath, dir) => {
+    if (!hpath.startsWith(`${dir}/`)) return false
+    const rest = hpath.slice(dir.length + 1)
+    return rest.length > 0 && !rest.includes('/')
+  }
   return {
     projects,
     skipped,
-    sources: dirs.map((dir) => ({ hpath: dir, count: projects.filter((item) => item.sourcePath.startsWith(`${dir}/`)).length })),
+    sources: [
+      ...dirs.map((dir) => ({ hpath: dir, count: projects.filter((item) => isDirectChild(item.sourcePath, dir)).length })),
+      ...archiveDirs.map((dir) => ({ hpath: dir, count: projects.filter((item) => isDirectChild(item.sourcePath, dir)).length })),
+    ],
   }
 }
 
@@ -493,9 +528,14 @@ function readExistingManagedFields(content, heading) {
  * SiYuan 文档显式写出的下一步/卡点优先更新。
  */
 export function mergeProjectFields(project, existingFields) {
-  if (!existingFields) return project
+  if (!existingFields) {
+    return project.archivedByPath
+      ? { ...project, fields: { ...project.fields, 状态: '归档' } }
+      : project
+  }
   const fields = { ...project.fields }
-  if (existingFields['状态'] && existingFields['状态'] !== '未知') fields['状态'] = existingFields['状态']
+  if (!project.archivedByPath && existingFields['状态'] && existingFields['状态'] !== '未知') fields['状态'] = existingFields['状态']
+  if (project.archivedByPath) fields['状态'] = '归档'
   if (!project.declared?.['下一步'] && existingFields['下一步'] && existingFields['下一步'] !== '待补充') {
     fields['下一步'] = existingFields['下一步']
   }
@@ -514,12 +554,17 @@ export function mergeProjectFields(project, existingFields) {
  * 以及 AV 未提供的人工补充字段；思源工具表已提供的字段优先更新。
  */
 export function mergeToolFields(tool, existingFields) {
-  if (!existingFields) return tool
+  const { docDefault, ...rest } = tool
+  if (!existingFields) return { ...rest, fields: { ...tool.fields } }
   const fields = { ...tool.fields }
-  for (const field of ['文档', '工程位置', '启动命令', '个人偏好', '升级']) {
+  if (docDefault && existingFields['文档']) fields['文档'] = existingFields['文档']
+  // 对全部工具字段做“来源提供则更新、来源缺失则保留 Hunyi 侧已有值”的回填，
+  // 避免思源 AV 未包含运维/偏好字段时在重新同步中丢失人工维护内容。
+  for (const field of TOOL_FIELDS) {
+    if (field === '名称') continue
     if (!fields[field] && existingFields[field]) fields[field] = existingFields[field]
   }
-  return { ...tool, fields }
+  return { ...rest, fields }
 }
 
 function parseEntriesFromContent(content, heading) {
@@ -537,11 +582,17 @@ export function mergePrincipleFields(principle, existingFields) {
   if (!existingFields) return principle
   const fields = { ...principle.fields }
   const action = existingFields['可操作表述']
-  if (action && action !== fields['原文']) fields['可操作表述'] = action
+  // 只有当可操作表述已偏离旧原文（视为人工校准）且与新原文也不同的才保留；否则跟随新原文刷新。
+  if (action && action !== existingFields['原文'] && action !== fields['原文']) {
+    fields['可操作表述'] = action
+  }
   const signal = existingFields['偏离信号']
-  if (signal && !signal.startsWith('待人工校准')) fields['偏离信号'] = signal
+  const calibratedSignal = Boolean(signal && !signal.startsWith('待人工校准'))
+  if (calibratedSignal) fields['偏离信号'] = signal
   const points = existingFields['适用复查点']
-  if (points) fields['适用复查点'] = points
+  // 复查点属于自动提取的偏离信号口径：只有偏离信号已被人工校准时才保留旧复查点，
+  // 否则跟随来源映射刷新（例如移除已废弃的“给建议”复查点）。
+  if (points && calibratedSignal) fields['适用复查点'] = points
   return { ...principle, fields }
 }
 
@@ -585,8 +636,12 @@ export function planSectionMerge(content, options) {
   if (sections.length === 0) sections.push(placeholder)
 
   const nextBody = ['', ...sections.flatMap((text) => [text, ''])]
-  const nextLines = [...lines.slice(0, start + 1), ...nextBody, ...lines.slice(end)]
-  const nextContent = `${nextLines.join('\n').replace(/\n{3,}/g, '\n\n').replace(/\n+$/, '')}\n`
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/\n+$/, '\n')
+  const head = lines.slice(0, start + 1).join('\n')
+  const tail = lines.slice(end).join('\n')
+  const nextContent = `${head}\n${nextBody}${tail ? `\n${tail}` : ''}`.replace(/\n+$/, '') + '\n'
   const changed = nextContent !== String(content)
   return {
     content: changed ? nextContent : String(content),
@@ -623,11 +678,10 @@ async function readDrawerContent(client, drawerId) {
 
 function backupContent(dshHome, key, content, now) {
   const dir = path.join(hunyiStateDir(dshHome), 'backups', 'sync-siyuan')
-  mkdirSync(dir, { recursive: true })
   const stamp = now.toISOString().replace(/[:.]/g, '-')
-  const file = path.join(dir, `${key.replace(/[^A-Za-z0-9_-]+/g, '_')}.${stamp}.md`)
-  writeFileSync(file, content, 'utf8')
-  return file
+  // 先占位唯一文件路径再以 0600 写入，重复同步同一时间戳也不会覆盖旧备份。
+  const file = uniqueBackupPath(dir, `${key.replace(/[^A-Za-z0-9_-]+/g, '_')}.${stamp}`, '.md')
+  return writePrivateFile(file, content)
 }
 
 export async function runSyncSiyuan(options = {}) {
@@ -652,6 +706,7 @@ export async function runSyncSiyuan(options = {}) {
     dshHome,
     toolPaths: options.toolSources?.toolRegistryPaths,
     projectDirs: options.projectSources?.projectDirs,
+    projectArchiveDirs: options.projectSources?.projectArchiveDirs,
     principlePaths: options.principleSources?.principlePaths,
   })
 
@@ -660,7 +715,11 @@ export async function runSyncSiyuan(options = {}) {
     : await readSiyuanTools(siyuan, { toolRegistryPaths: configuredSources.toolRegistryPaths, ...(options.toolSources || {}) })
   const projectResult = only === 'tools' || only === 'principles'
     ? null
-    : await readSiyuanProjects(siyuan, { projectDirs: configuredSources.projectDirs, ...(options.projectSources || {}) })
+    : await readSiyuanProjects(siyuan, {
+        projectDirs: configuredSources.projectDirs,
+        projectArchiveDirs: configuredSources.projectArchiveDirs,
+        ...(options.projectSources || {}),
+      })
   const principleResult = only === 'tools' || only === 'projects'
     ? null
     : await readSiyuanPrinciples(siyuan, { principlePaths: configuredSources.principlePaths, ...(options.principleSources || {}) })
@@ -675,12 +734,28 @@ export async function runSyncSiyuan(options = {}) {
     fetchImpl,
   })
 
+  const dedupe = (items) => {
+    const seen = new Set()
+    const entries = []
+    const duplicates = []
+    for (const item of items) {
+      const name = singleLine(item.name)
+      if (seen.has(name)) {
+        duplicates.push(name)
+        continue
+      }
+      seen.add(name)
+      entries.push(item)
+    }
+    return { entries, duplicates }
+  }
   const plans = []
   if (toolResult) {
     const drawerId = await findHunyiDrawer(mcp, 'hunyi/tools')
     const current = await readDrawerContent(mcp, drawerId)
     const existingFields = readExistingManagedFields(current, '工具')
-    const entries = toolResult.tools.map((tool) =>
+    const uniqueTools = dedupe(toolResult.tools)
+    const entries = uniqueTools.entries.map((tool) =>
       mergeToolFields(tool, existingFields.get(tool.name)),
     )
     const merge = planSectionMerge(current, {
@@ -696,7 +771,8 @@ export async function runSyncSiyuan(options = {}) {
       current,
       next: merge,
       sources: toolResult.sources,
-      recognizedCount: toolResult.tools.length,
+      recognizedCount: uniqueTools.entries.length,
+      duplicates: uniqueTools.duplicates,
       finalEntries: parseEntriesFromContent(merge.content, '工具'),
     })
   }
@@ -704,7 +780,8 @@ export async function runSyncSiyuan(options = {}) {
     const drawerId = await findHunyiDrawer(mcp, 'hunyi/projects')
     const current = await readDrawerContent(mcp, drawerId)
     const existingFields = readExistingManagedFields(current, '项目')
-    const entries = projectResult.projects.map((project) =>
+    const uniqueProjects = dedupe(projectResult.projects)
+    const entries = uniqueProjects.entries.map((project) =>
       mergeProjectFields(project, existingFields.get(project.name)),
     )
     const merge = planSectionMerge(current, {
@@ -720,7 +797,8 @@ export async function runSyncSiyuan(options = {}) {
       current,
       next: merge,
       sources: projectResult.sources,
-      recognizedCount: projectResult.projects.length,
+      recognizedCount: uniqueProjects.entries.length,
+      duplicates: uniqueProjects.duplicates,
       skipped: projectResult.skipped || [],
     })
   }
@@ -728,7 +806,8 @@ export async function runSyncSiyuan(options = {}) {
     const drawerId = await findHunyiDrawer(mcp, 'hunyi/principles')
     const current = await readDrawerContent(mcp, drawerId)
     const existingFields = readExistingManagedFields(current, '条目')
-    const entries = principleResult.principles.map((principle) =>
+    const uniquePrinciples = dedupe(principleResult.principles)
+    const entries = uniquePrinciples.entries.map((principle) =>
       mergePrincipleFields(principle, existingFields.get(principle.name)),
     )
     const merge = planSectionMerge(current, {
@@ -744,7 +823,8 @@ export async function runSyncSiyuan(options = {}) {
       current,
       next: merge,
       sources: principleResult.sources,
-      recognizedCount: principleResult.principles.length,
+      recognizedCount: uniquePrinciples.entries.length,
+      duplicates: uniquePrinciples.duplicates,
       missingSources: principleResult.missing || [],
     })
   }
@@ -772,6 +852,9 @@ export async function runSyncSiyuan(options = {}) {
     if (plan.skipped?.length) {
       stdout.write(`跳过 ${plan.skipped.length} 个无正文目录容器：${plan.skipped.map((item) => item.name).join('、')}\n`)
     }
+    if (plan.duplicates?.length) {
+      stdout.write(`警告：来源存在重名${plan.label}，已跳过重复条目：${[...new Set(plan.duplicates)].join('、')}\n`)
+    }
     const { next } = plan
     if (!next.changed) {
       stdout.write(`${plan.key}：已是最新，无需修改（保留手工条目 ${next.manualCount} 个）\n`)
@@ -797,6 +880,24 @@ export async function runSyncSiyuan(options = {}) {
     if (updated.length > 0) stdout.write(`  待更新文档：${updated.map((action) => action.name).join('、')}\n`)
   }
 
+  const shrinkBlocks = []
+  for (const plan of plans) {
+    const existingManaged = plan.next.updated.length + plan.next.unchanged.length + plan.next.removed.length
+    if (existingManaged <= 0 || plan.next.removed.length === 0) continue
+    const recognized = plan.recognizedCount ?? 0
+    if (recognized === 0 && !options.allowShrink) {
+      shrinkBlocks.push({
+        key: plan.key,
+        message: `${plan.key} 识别结果为 0，但现有受管条目 ${existingManaged} 个；已拒绝自动移除，请检查思源来源或显式传 --allow-shrink`,
+      })
+    } else if (existingManaged >= 2 && recognized <= existingManaged * 0.5 && !options.allowShrink) {
+      shrinkBlocks.push({
+        key: plan.key,
+        message: `${plan.key} 识别数量骤降（${existingManaged} → ${recognized}）；为防止误删受管条目已中止，如确认请加 --allow-shrink`,
+      })
+    }
+  }
+
   const changedPlans = plans.filter((plan) => plan.next.changed)
   const siyuanToolsChanged = Boolean(siyuanToolsPlan?.hasChanges)
   if (changedPlans.length === 0 && !siyuanToolsChanged) {
@@ -804,8 +905,22 @@ export async function runSyncSiyuan(options = {}) {
     return { ok: true, code: 0, changed: false, plans, siyuanToolsPlan }
   }
   if (dryRun) {
+    for (const block of shrinkBlocks) {
+      stdout.write(`[警告] ${block.message}（dry-run 未写入；实际执行会中止，需显式 --allow-shrink）\n`)
+    }
     stdout.write('\n[dry-run] 未写入任何数据。\n')
-    return { ok: true, code: 0, dryRun: true, changed: false, plans, siyuanToolsPlan }
+    return {
+      ok: true,
+      code: 0,
+      dryRun: true,
+      changed: false,
+      ...(shrinkBlocks.length > 0 ? { warnings: shrinkBlocks.map((block) => block.message) } : {}),
+      plans,
+      siyuanToolsPlan,
+    }
+  }
+  if (shrinkBlocks.length > 0) {
+    throw new SyncError(shrinkBlocks[0].message)
   }
   if (!yes) {
     const confirm = options.confirm || ((question) => confirmAction(question, {
@@ -821,49 +936,87 @@ export async function runSyncSiyuan(options = {}) {
     }
   }
 
-  const backups = []
-  const written = []
+  // 确认期间的 TOCTOU 检查：待写入抽屉被并发修改则整体中止。
   for (const plan of changedPlans) {
-    backups.push(backupContent(dshHome, plan.key, plan.current, now))
-    const result = await mcp.callTool('mempalace_update_drawer', {
-      drawer_id: plan.drawerId,
-      content: plan.next.content,
-    })
-    const payload = parseToolJson(result, 'mempalace_update_drawer')
-    if (payload.success === false) throw new SyncError(`${plan.key} 写入失败：${payload.error || '未知错误'}`)
-    const readback = await readDrawerContent(mcp, plan.drawerId)
-    if (readback.trim() !== plan.next.content.trim()) {
-      throw new SyncError(`${plan.key} 写入后读回校验失败`)
+    const latest = await readDrawerContent(mcp, plan.drawerId)
+    if (latest.trim() !== plan.current.trim()) {
+      throw new SyncError(`${plan.key} 在确认期间被其他进程修改，已中止写入；请重新运行 hunyi sync siyuan`)
     }
-    written.push({
-      key: plan.key,
-      drawerId: plan.drawerId,
-      added: plan.next.added,
-      updated: plan.next.updated,
-      removed: plan.next.removed,
-      manualCount: plan.next.manualCount,
-    })
-    stdout.write(`\n已写入并读回校验：${plan.key}（新增 ${plan.next.added.length}，更新 ${plan.next.updated.length}，移除 ${plan.next.removed.length}，保留手工 ${plan.next.manualCount}）\n`)
   }
 
+  const backups = []
+  const written = []
   let siyuanToolsResult = null
-  if (siyuanToolsPlan && siyuanToolsChanged) {
-    try {
+  try {
+    for (const plan of changedPlans) {
+      backups.push(backupContent(dshHome, plan.key, plan.current, now))
+      const result = await mcp.callTool('mempalace_update_drawer', {
+        drawer_id: plan.drawerId,
+        content: plan.next.content,
+      })
+      const payload = parseToolJson(result, 'mempalace_update_drawer')
+      if (payload.success === false) throw new SyncError(`${plan.key} 写入失败：${payload.error || '未知错误'}`)
+      const readback = await readDrawerContent(mcp, plan.drawerId)
+      if (readback.trim() !== plan.next.content.trim()) {
+        throw new SyncError(`${plan.key} 写入后读回校验失败`)
+      }
+      written.push({
+        key: plan.key,
+        drawerId: plan.drawerId,
+        added: plan.next.added,
+        updated: plan.next.updated,
+        removed: plan.next.removed,
+        manualCount: plan.next.manualCount,
+      })
+      stdout.write(`\n已写入并读回校验：${plan.key}（新增 ${plan.next.added.length}，更新 ${plan.next.updated.length}，移除 ${plan.next.removed.length}，保留手工 ${plan.next.manualCount}）\n`)
+    }
+
+    if (siyuanToolsPlan && siyuanToolsChanged) {
       siyuanToolsResult = await applySiyuanToolDocs(siyuan, siyuanToolsPlan, { dshHome, now })
-    } catch (error) {
-      throw new SyncError(error?.message || String(error))
+      backups.push(...siyuanToolsResult.backups)
+      if (siyuanToolsResult.created.length > 0) {
+        stdout.write(`\n已创建并读回校验思源工具文档：${siyuanToolsResult.created.map((item) => item.name).join('、')}\n`)
+      }
+      if (siyuanToolsResult.updated.length > 0) {
+        stdout.write(`\n已更新并读回校验思源工具文档：${siyuanToolsResult.updated.map((item) => item.name).join('、')}\n`)
+      }
+      if (siyuanToolsResult.categoryCreated.length > 0) {
+        stdout.write(`已创建分类目录：${siyuanToolsResult.categoryCreated.join('、')}\n`)
+      }
+      stdout.write(`工具总览（${SIYUAN_TOOL_INDEX_HPATH}）：${siyuanToolsResult.indexAction}\n`)
     }
-    backups.push(...siyuanToolsResult.backups)
-    if (siyuanToolsResult.created.length > 0) {
-      stdout.write(`\n已创建并读回校验思源工具文档：${siyuanToolsResult.created.map((item) => item.name).join('、')}\n`)
+  } catch (error) {
+    const progress = error?.siyuanToolsProgress || null
+    if (progress?.backups?.length) {
+      backups.push(...progress.backups.filter((file) => !backups.includes(file)))
     }
-    if (siyuanToolsResult.updated.length > 0) {
-      stdout.write(`\n已更新并读回校验思源工具文档：${siyuanToolsResult.updated.map((item) => item.name).join('、')}\n`)
-    }
-    if (siyuanToolsResult.categoryCreated.length > 0) {
-      stdout.write(`已创建分类目录：${siyuanToolsResult.categoryCreated.join('、')}\n`)
-    }
-    stdout.write(`工具总览（${SIYUAN_TOOL_INDEX_HPATH}）：${siyuanToolsResult.indexAction}\n`)
+    const failedReceipt = writeReceipt(
+      dshHome,
+      'sync-siyuan-failed',
+      {
+        kind: 'sync-siyuan',
+        status: 'failed',
+        error: error?.message || String(error),
+        written,
+        backups,
+        siyuanToolsApplied: Boolean(siyuanToolsResult || progress),
+        siyuanToolsProgress: progress
+          ? {
+              created: progress.created || [],
+              updated: progress.updated || [],
+              categoryCreated: progress.categoryCreated || [],
+              indexAction: progress.indexAction || 'unchanged',
+              indexId: progress.indexId || null,
+              backups: progress.backups || [],
+            }
+          : null,
+      },
+      { now },
+    )
+    const detail = written.length > 0 || backups.length > 0 || progress || failedReceipt
+      ? `；已写入 ${written.length} 个抽屉；备份：${backups.join('、') || '无'}；失败回执：${failedReceipt || '写入失败'}`
+      : ''
+    throw new SyncError(`${error?.message || String(error)}${detail}`)
   }
 
   const receipt = writeReceipt(

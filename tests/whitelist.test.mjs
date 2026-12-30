@@ -62,6 +62,12 @@ test('刷新失败时保留 last-known-good 白名单', async () => {
   assert.equal(stale.readOnly, true)
   assert.equal(stale.policy, 'readonly')
   assert.ok(errors.length >= 1)
+
+  // 超过最大 stale 年龄后不再信任旧缓存，写门禁 fail-closed。
+  clock = 2000
+  const tooStale = await provider.classify('mcp__mempalace__search')
+  assert.equal(tooStale.readOnly, false)
+  assert.equal(tooStale.policy, 'fail-closed')
 })
 
 test('从未加载成功时 fail-closed，但在 retry 冷却期内不重复请求', async () => {

@@ -2,7 +2,7 @@
 
 浑仪是运行在本地多个 agent 之间的**规则与项目治理层**：以 **MemPalace 为唯一事实源（SSOT）**，以 **dsh 插件为主载体与总装配器**，其他 agent 通过薄适配器接入。
 
-> 当前状态：v0.1 已实现 `dsh-hunyi` 插件运行时（入口指针、MCP 装配、写门禁、本地审计）、`hunyi install` / `init` / `setup opencode` / `setup siyuan` / `sync siyuan` / `review` / `audit import` / `upgrade`（含 `--json`、`--proposals`、逐项确认 `apply`）/ `dashboard` / `schedule` / `doctor` / `help`。OpenCode 与思源智能体均具备 `inject + mcp + gate + audit`（审计为本机会话元数据按需导入，非实时钩子）。
+> 当前状态：v0.1 已实现 `dsh-hunyi` 插件运行时（入口指针、MCP 装配、写门禁、本地审计）、`hunyi install` / `init` / `setup opencode` / `setup siyuan` / `sync siyuan`（含工具文档回写） / `review` / `tools` / `projects` / `principles` / `audit import` / `upgrade`（含 `--json`、`--proposals`、逐项确认 `apply`）/ `dashboard` / `schedule` / `doctor`（含 `--probe`、`--apply`）/ `help`。OpenCode 与思源智能体均具备 `inject + mcp + gate + audit`（审计为本机会话元数据按需导入，非实时钩子）；单写者检查已接入 `doctor`/`init`/`install`；审计写失败会写 `audit-error.json` marker 并进入 `doctor` 告警。
 
 ## 快速开始
 
@@ -108,11 +108,18 @@ OpenCode 适配维护三部分：
 
 固定来源：
 
-- **tools（双向）**：读取 `/概念笔记(N)/归档/工具旧稿/个人工具总管` 的 AttributeView 工具表识别新工具，再把 `hunyi/tools` 回写到思源固定目录 `/概念笔记(N)/工具`：按 `本地软件 / 命令行 / MCP 服务 / Agent Skill / SiYuan 插件 / 在线服务 / 模型与 API` 分类生成/更新工具文档，并把根文档《工具》作为总览（内容哈希、备份、读回校验）。**思源笔记本身、自动记账工具、OpenCode、dsh、MemPalace 与共享 Skill 同表并列**；字段含 `文档 / 工程位置 / 启动命令 / 个人偏好 / 升级` 等，重新同步时保留 Hunyi 侧维护字段。**更新工具管理后必须运行 `hunyi sync siyuan --only tools` 回写思源。**
-- **projects**：`/项目` 的直接子文档（跳过无正文的目录容器；提取名称、状态、摘要、下一步、卡点、最近更新）
+- **tools（双向）**：读取 `/概念笔记(N)/归档/工具旧稿/个人工具总管` 的 AttributeView 工具表识别新工具，再把 `hunyi/tools` 回写到思源固定目录 `/概念笔记(N)/工具`：按 `本地软件 / 命令行 / MCP 服务 / Agent Skill / SiYuan 插件 / 在线服务 / 模型与 API` 分类生成/更新工具文档，并把根文档《工具》作为总览（内容哈希、备份、读回校验）。**思源笔记本身、自动记账工具、OpenCode、dsh、MemPalace 与共享 Skill 同表并列**；字段含 `文档 / 工程位置 / 启动命令 / 初始化 / 自检 / 恢复 / 个人偏好 / 升级` 等，重新同步时对来源未提供的字段保留 Hunyi 侧已有值。**更新工具管理后必须运行 `hunyi sync siyuan --only tools` 回写思源。**
+- **projects**：`/项目` 的直接子文档与 `/项目/归档` 下的直接子文档（跳过无正文的目录容器；提取名称、状态、摘要、下一步、卡点、最近更新；归档子树强制状态“归档”）
 - **principles**：固定原则笔记（`格言`、`为人处事的准则`、`个人素养与思维方法培养`、`笔记目录结构设计`）——提取原文/出处/可操作表述/偏离信号/复查点；自动生成的偏离信号标注“待人工校准”
 
-同步只替换带 `来源：思源` 的受管条目，手工维护的条目（如测试项目）保留；已人工校准的原则字段（可操作表述/偏离信号/复查点）与项目人工维护的状态/下一步/卡点/较新更新时间会在后续同步中保留（思源文档显式写出的下一步/卡点优先）。写入前备份到 `$DSH_HOME/hunyi/state/backups/sync-siyuan/`，写入后读回校验；不改动思源笔记本身。
+同步只替换带 `来源：思源` 的受管条目，手工维护的条目（如测试项目）保留；已人工校准的原则字段（可操作表述/偏离信号/复查点）与项目人工维护的状态/下一步/卡点/较新更新时间会在后续同步中保留（思源文档显式写出的下一步/卡点优先）。写入前备份到 `$DSH_HOME/hunyi/state/backups/sync-siyuan/`，写入后读回校验；除浑仪管理的工具文档/总览外不改动思源其他笔记。识别数量为空或骤降时默认拒绝自动移除受管条目（需显式 `--allow-shrink`）。同步后可运行只读体检：
+
+```bash
+./bin/hunyi tools check                 # 工具字段/运维盲区/文档镜像/工程位置检查
+./bin/hunyi tools list --category 命令行
+./bin/hunyi projects check              # 进行中 ≤3、缺下一步/卡点/陈旧、聚焦建议
+./bin/hunyi principles check --checkpoint 周回顾
+```
 
 来源可用 CLI 覆盖（可重复）：`--tool-path <hpath>` / `--project-dir <hpath>` / `--principle-path <hpath>`；或在 `$DSH_HOME/hunyi/state/sync-sources.json` 配置：
 
@@ -160,7 +167,7 @@ OpenCode 适配维护三部分：
 ./bin/hunyi doctor --probe                     # 可粘贴到新会话的验证用例
 ```
 
-- 看板默认输出 `$DSH_HOME/hunyi/state/dashboard.html`；`summary.json` 支持 `summaryDurationMs`、`summary`、`highlights`、`focus`、`risks`、`model`、`generatedAt`，页面显示“看板加载时间 = 大模型总结 + 程序执行”。未指定 `--summary` 时自动读取 `$DSH_HOME/hunyi/state/dashboard-summary.json`（`--no-summary` 可忽略）；默认总结损坏时仅警告并降级为纯程序渲染。
+- 看板默认输出 `$DSH_HOME/hunyi/state/dashboard.html`；`summary.json` 支持 `summaryDurationMs`、`summary`、`highlights`、`focus`、`risks`、`model`、`generatedAt`，页面显示“看板加载时间 = 大模型总结 + 程序执行”。未指定 `--summary` 时自动读取 `$DSH_HOME/hunyi/state/dashboard-summary.json`（`--no-summary` 可忽略）；默认总结损坏时仅警告并降级为纯程序渲染；总结超过 7 天或缺少 `generatedAt` 时给出过期提示（`summaryDurationMs` 上限 1 小时）。
 - 定时任务目前在 macOS 上使用 LaunchAgent；`review` 任务自动执行确定性审计摘要，不自动写周回顾结论。
 
 ## 使用方式
@@ -182,6 +189,9 @@ node bin/hunyi setup siyuan --dry-run        # 预览思源智能体适配
 node bin/hunyi setup siyuan                  # 安装/更新思源适配
 node bin/hunyi sync siyuan --dry-run         # 预览从思源识别 tools/projects/principles
 node bin/hunyi sync siyuan                   # 同步识别结果到 MemPalace
+node bin/hunyi tools check                   # 只读体检 hunyi/tools
+node bin/hunyi projects check                # 只读体检 hunyi/projects（含聚焦建议）
+node bin/hunyi principles check --checkpoint 周回顾  # 只读筛选复查点原则
 node bin/hunyi audit import --days 30        # 导入 OpenCode/思源会话元数据
 node bin/hunyi review --dry-run --days 7     # 预览周回顾摘要
 node bin/hunyi review --days 7               # 写入周回顾摘要
@@ -193,6 +203,8 @@ node bin/hunyi upgrade apply p.json --dry-run # 预览逐项应用提案
 node bin/hunyi dashboard                     # 生成 HTML 看板
 node bin/hunyi schedule status               # 查看定时任务（macOS）
 node bin/hunyi doctor --probe                # 输出新会话验证用例
+node bin/hunyi doctor --apply --dry-run      # 预览修复受管适配器与更新适配器清单
+node bin/hunyi doctor --apply                # 确认后修复并写回执
 node bin/hunyi help examples                 # 查看完整使用示例
 node bin/hunyi doctor                        # 自检默认 hunyi profile
 node bin/hunyi doctor --profile desktop      # 自检桌面端 profile
@@ -206,10 +218,11 @@ node bin/hunyi doctor --profile desktop --json
 - dsh CLI 与版本
 - profile 中的插件安装
 - `--dump-config` 组合配置（`desktop` profile 由 Electron 独占时回退读取安装包 patch，会标为盲区）
-- MemPalace hub 健康（默认 `http://127.0.0.1:8765/healthz`）
+- MemPalace hub 健康（默认 `http://127.0.0.1:8765/healthz`）与单写者检查（仅一个 HTTP hub、无额外 stdio 写者）
 - 只读白名单版本与本地缓存
-- 本地审计目录可写性与本月日志
-- 适配器清单与能力声明
+- `wing_hunyi` 逻辑 key 缺失/重复/别名冲突
+- 本地审计目录可写性、本月日志与写入失败告警（`audit-error.json`）
+- OpenCode / 思源适配与写门禁、适配器清单与能力声明
 
 输出分为 **正常 / 异常 / 盲区**：全部正常或仅有盲区时退出码为 `0`，存在异常为 `1`，参数或执行错误为 `2`。
 
@@ -219,9 +232,11 @@ node bin/hunyi doctor --profile desktop --json
 node bin/hunyi doctor --profile <name>        # 指定 profile，默认 hunyi
 node bin/hunyi doctor --hub-url <url>         # 指定 hub 基地址
 node bin/hunyi doctor --audit-dir <dir>       # 指定检查的审计目录
+node bin/hunyi doctor --apply --dry-run       # 预览修复受管适配器与更新适配器清单
+node bin/hunyi doctor --apply                 # 确认后修复，保留备份、读回与回执
 ```
 
-本地审计日志默认写入 `$DSH_HOME/hunyi/logs/YYYY-MM.jsonl`，只记录元数据，不记录工具参数正文、查询词或对话内容。
+本地审计日志默认写入 `$DSH_HOME/hunyi/logs/YYYY-MM.jsonl`，只记录元数据，不记录工具参数正文、查询词或对话内容；写入失败会显式报错并写 `audit-error.json` marker，下一次成功写入自动清除，`doctor` 会告警。
 
 ### dsh 会话内使用
 
@@ -248,7 +263,7 @@ node bin/hunyi doctor --audit-dir <dir>       # 指定检查的审计目录
 
 写入门禁会自动生效：只读的 MemPalace 工具调用直接放行；非只读调用（写入、更新、删除等）会弹出确认，未确认不会执行。只读白名单来自 hub 的 `tools/list` 与 `readOnlyHint`；白名单不可用时按 fail-closed 处理。
 
-> 当前 v0.1 已具备：入口指针、MemPalace MCP 读取/写门禁、本地审计与外部会话元数据导入、`install`/`init`/`setup opencode`/`setup siyuan`/`sync siyuan`/`review`/`upgrade`/`dashboard`/`audit import`/`schedule`/`help`/`doctor`、9 个 `hunyi/*` 种子定义、OpenCode（含 JSONC 与 `/hunyi` 斜杠命令）与思源智能体的托管块 + 原生权限写门禁适配。真实会话写门禁拒绝路径与 token 增量仍待人工验收。
+> 当前 v0.1 已具备：入口指针、MemPalace MCP 读取/写门禁、本地审计与外部会话元数据导入、`install`/`init`/`setup opencode`/`setup siyuan`/`sync siyuan`/`review`/`tools`/`projects`/`principles`/`upgrade`/`dashboard`/`audit import`/`schedule`/`help`/`doctor`（含 `--apply`）、9 个 `hunyi/*` 种子定义、OpenCode（含 JSONC 与 `/hunyi` 斜杠命令）与思源智能体的托管块 + 原生权限写门禁适配。真实会话写门禁拒绝路径与 token 增量仍待人工验收。
 
 ## 文档
 

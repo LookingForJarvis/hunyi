@@ -6,8 +6,9 @@
  *    `--summary <file>` 渲染，并显示“看板加载时间 = 大模型总结时间 + 程序执行时间”。
  * 不修改 MemPalace；输出默认 $DSH_HOME/hunyi/state/dashboard.html。
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
+import { atomicWriteFile } from './fs-util.js'
 import { checkHubHealth, createHubClient } from './hub.js'
 import { hunyiStateDir, hubUrls, resolveDshHome } from './paths.js'
 import { findHunyiDrawer, readDrawerContent } from './review.js'
@@ -83,6 +84,12 @@ export function normalizeSummary(input) {
   if (!Number.isFinite(summaryDurationMs) || summaryDurationMs < 0) {
     throw new DashboardError('看板总结的 summaryDurationMs 必须是非负数字')
   }
+  if (summaryDurationMs > 3600000) {
+    throw new DashboardError('看板总结的 summaryDurationMs 超过 1 小时上限，可能单位错误')
+  }
+  if (input.generatedAt !== undefined && typeof input.generatedAt === 'string' && input.generatedAt.length > 80) {
+    throw new DashboardError('看板总结的 generatedAt 过长')
+  }
   if (input.summary !== undefined && typeof input.summary !== 'string') {
     throw new DashboardError('看板总结的 summary 必须是字符串')
   }
@@ -111,6 +118,25 @@ export function loadSummaryFile(file) {
 
 export function defaultSummaryPath(dshHome) {
   return path.join(hunyiStateDir(dshHome), 'dashboard-summary.json')
+}
+
+export const SUMMARY_STALE_MS = 7 * 24 * 60 * 60 * 1000
+
+/** 判断大模型总结是否过期（默认超过 7 天）；generatedAt 缺失/不可解析时不判过期但标记。 */
+export function summaryStaleness(summary, now = new Date()) {
+  if (!summary) return { staleDays: 0, missingGeneratedAt: false, invalidGeneratedAt: false }
+  const raw = summary.generatedAt
+  if (!raw) return { staleDays: 0, missingGeneratedAt: true, invalidGeneratedAt: false }
+  const created = Date.parse(raw)
+  if (!Number.isFinite(created)) return { staleDays: 0, missingGeneratedAt: false, invalidGeneratedAt: true }
+  const end = now instanceof Date ? now.getTime() : Date.parse(now)
+  if (!Number.isFinite(end) || end <= created) return { staleDays: 0, missingGeneratedAt: false, invalidGeneratedAt: false }
+  const age = end - created
+  return {
+    staleDays: age > SUMMARY_STALE_MS ? Math.floor(age / (24 * 60 * 60 * 1000)) : 0,
+    missingGeneratedAt: false,
+    invalidGeneratedAt: false,
+  }
 }
 
 export function buildSnapshot(dashboard) {
@@ -183,9 +209,16 @@ export function renderDashboard(data) {
   const summaryMeta = [summary?.model, summary?.generatedAt ? `总结生成于 ${summary.generatedAt}` : '']
     .filter(Boolean)
     .join(' · ')
+  const staleness = summaryStaleness(summary, generatedAt)
+  const staleNote = staleness.staleDays > 0
+    ? `<p class="warning">总结已过期 ${staleness.staleDays} 天（生成于 ${escapeHtml(summary.generatedAt)}）；请重新生成状态快照与总结。</p>`
+    : staleness.invalidGeneratedAt
+      ? '<p class="warning">总结的 generatedAt 无法解析，无法判断是否过期。</p>'
+      : !summary ? '' : staleness.missingGeneratedAt ? '<p class="warning">总结未标注 generatedAt，无法判断是否过期。</p>' : ''
   const summaryPanel = summary
     ? `<div class="panel summary">
   <h2>大模型状态总结${summaryMeta ? ` <span class="empty">· ${escapeHtml(summaryMeta)}</span>` : ''}</h2>
+  ${staleNote}
   ${summary.summary ? `<p>${escapeHtml(summary.summary)}</p>` : '<p class="empty">未提供总结正文</p>'}
   ${summary.highlights.length > 0 ? `<h3>要点</h3>${renderList(summary.highlights, (item) => escapeHtml(item))}` : ''}
   ${summary.focus.length > 0 ? `<h3>建议聚焦</h3>${renderList(summary.focus, (item) => escapeHtml(item))}` : ''}
@@ -213,7 +246,7 @@ export function renderDashboard(data) {
   table { width:100%; border-collapse:collapse; } th,td { text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); vertical-align:top; } th { color:var(--muted); font-weight:500; }
   .badge { display:inline-block; padding:1px 8px; border-radius:999px; border:1px solid var(--line); font-size:12px; white-space:nowrap; }
   .status-进行中 { color:#2563eb; border-color:#93c5fd; } .status-完成 { color:#15803d; border-color:#86efac; } .status-归档 { color:#6b7280; }
-  .empty { color:var(--muted); } ul { margin:0; padding-left:20px; } a { color:var(--accent); }
+  .empty { color:var(--muted); } .warning { color:#b45309; font-weight:600; } ul { margin:0; padding-left:20px; } a { color:var(--accent); }
   code { font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:12px; }
   .timing { font-variant-numeric: tabular-nums; }
 </style>
@@ -302,22 +335,51 @@ export async function runDashboard(options = {}) {
     summary,
   }
   dashboard.totalDurationMs = dashboard.durationMs + (summary?.summaryDurationMs ?? 0)
+  const staleness = summaryStaleness(summary, now)
+  dashboard.summaryStaleDays = staleness.staleDays
+  if (staleness.staleDays > 0) {
+    const staleWarning = `看板总结已过期 ${staleness.staleDays} 天（生成于 ${summary.generatedAt}）；建议重新生成快照与总结`
+    summaryWarning = summaryWarning ? `${summaryWarning}；${staleWarning}` : staleWarning
+  } else if (summary && staleness.missingGeneratedAt) {
+    const missingWarning = '看板总结缺少 generatedAt，无法判断是否过期'
+    summaryWarning = summaryWarning ? `${summaryWarning}；${missingWarning}` : missingWarning
+  } else if (summary && staleness.invalidGeneratedAt) {
+    const invalidWarning = '看板总结的 generatedAt 无法解析，无法判断是否过期'
+    summaryWarning = summaryWarning ? `${summaryWarning}；${invalidWarning}` : invalidWarning
+  }
 
+  const dryRun = Boolean(options.dryRun)
+  let snapshotFile = null
   if (options.snapshot) {
-    const snapshotFile = path.resolve(options.snapshot)
-    mkdirSync(path.dirname(snapshotFile), { recursive: true })
-    writeFileSync(snapshotFile, `${JSON.stringify(buildSnapshot(dashboard), null, 2)}\n`, 'utf8')
-    stdout.write(`结构化状态快照：${snapshotFile}\n`)
+    snapshotFile = path.resolve(options.snapshot)
+    if (!dryRun) {
+      atomicWriteFile(snapshotFile, `${JSON.stringify(buildSnapshot(dashboard), null, 2)}\n`, { mode: 0o644 })
+    }
+    stdout.write(`${dryRun ? '[dry-run] 将写入结构化状态快照' : '结构化状态快照'}：${snapshotFile}\n`)
   }
 
   const output = options.output
     ? path.resolve(options.output)
     : path.join(hunyiStateDir(dshHome), 'dashboard.html')
-  mkdirSync(path.dirname(output), { recursive: true })
-  writeFileSync(output, renderDashboard(dashboard), 'utf8')
-  stdout.write(`浑仪看板已生成：${output}\n`)
+  if (!dryRun) {
+    mkdirSync(path.dirname(output), { recursive: true })
+    atomicWriteFile(output, renderDashboard(dashboard), { mode: 0o644 })
+    stdout.write(`浑仪看板已生成：${output}\n`)
+  } else {
+    stdout.write(`[dry-run] 将生成看板：${output}（未写入任何文件）\n`)
+  }
   if (summaryWarning) stdout.write(`警告：${summaryWarning}\n`)
   stdout.write(`工具 ${dashboard.tools.length} / 项目 ${dashboard.projects.length} / 原则 ${dashboard.principles.length} / 日志摘要 ${dashboard.logs.length} / 回顾与提案 ${dashboard.reviews.length}\n`)
   stdout.write(`看板加载时间：${dashboard.totalDurationMs} ms（大模型总结 ${summary ? `${summary.summaryDurationMs} ms` : '未提供 0 ms'} + 程序执行 ${dashboard.durationMs} ms）\n`)
-  return { ok: true, code: 0, output, ...dashboard, ...(summaryWarning ? { summaryWarning } : {}) }
+  if (dryRun) stdout.write('\n[dry-run] 未写入看板或快照文件。\n')
+  return {
+    ok: true,
+    code: 0,
+    ...(dryRun ? { dryRun: true, changed: false } : {}),
+    output,
+    ...(snapshotFile ? { snapshotFile } : {}),
+    ...dashboard,
+    summaryStale: staleness,
+    ...(summaryWarning ? { summaryWarning } : {}),
+  }
 }

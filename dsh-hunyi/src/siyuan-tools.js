@@ -7,9 +7,10 @@
  * 只写这些由浑仪管理的文档；不触碰思源中的其他笔记。
  */
 import { createHash } from 'node:crypto'
-import { mkdirSync, writeFileSync } from 'node:fs'
+
 import path from 'node:path'
 import { hunyiStateDir } from './paths.js'
+import { uniqueBackupPath, writePrivateFile } from './fs-util.js'
 
 export class SiyuanToolsError extends Error {
   constructor(message, options = {}) {
@@ -185,11 +186,13 @@ function backupDir(dshHome) {
 function writeDocBackup(dshHome, name, kramdown, now) {
   if (!dshHome) return null
   const dir = backupDir(dshHome)
-  mkdirSync(dir, { recursive: true })
   const stamp = (now || new Date()).toISOString().replace(/[:.]/g, '-')
-  const file = path.join(dir, `${toolDocName(name).replace(/[^A-Za-z0-9\u4e00-\u9fff_-]+/g, '_')}.${stamp}.md`)
-  writeFileSync(file, kramdown, 'utf8')
-  return file
+  const file = uniqueBackupPath(
+    dir,
+    `${toolDocName(name).replace(/[^A-Za-z0-9\u4e00-\u9fff_-]+/g, '_')}.${stamp}`,
+    '.md',
+  )
+  return writePrivateFile(file, kramdown)
 }
 
 /**
@@ -288,95 +291,136 @@ export async function applySiyuanToolDocs(client, plan, options = {}) {
   const categoryCreated = []
   const backups = []
   const docMap = new Map()
+  let indexAction = 'unchanged'
+  let indexId = plan.index.docId || null
+  let indexBackup = null
 
-  for (const action of plan.categoryActions) {
-    if (action.action !== 'create') continue
-    await client.post('/api/filetree/createDocWithMd', {
-      notebook: plan.root.box,
-      path: action.hpath,
-      markdown: action.markdown,
-    })
-    categoryCreated.push(action.category)
-  }
-
-  for (const action of plan.toolActions) {
-    if (action.action === 'unchanged') {
-      unchanged.push(action.name)
-      docMap.set(action.name, action.docId)
-      continue
-    }
-    if (action.action === 'create') {
-      const result = await client.post('/api/filetree/createDocWithMd', {
+  try {
+    for (const action of plan.categoryActions) {
+      if (action.action !== 'create') continue
+      const existingCategory = await queryDocByHpath(client, action.hpath)
+      if (existingCategory) continue
+      await client.post('/api/filetree/createDocWithMd', {
         notebook: plan.root.box,
         path: action.hpath,
         markdown: action.markdown,
       })
-      let docId = typeof result === 'string' ? result : result?.id
-      if (!docId) {
-        const found = await queryDocByHpath(client, action.hpath)
-        docId = found?.id
-      }
-      if (!docId) throw new SiyuanToolsError(`创建工具文档后无法定位：${action.hpath}`)
-      const kramdown = await readKramdown(client, docId)
-      if (extractToolMarker(kramdown) !== expectedHashFromMarkdown(action.markdown)) {
-        throw new SiyuanToolsError(`工具文档创建后读回校验失败：${action.hpath}`)
-      }
-      docMap.set(action.name, docId)
-      created.push({ name: action.name, hpath: action.hpath, docId })
-      continue
+      categoryCreated.push(action.category)
     }
-    const backup = writeDocBackup(dshHome, action.name, action.current || '', now)
-    if (backup) backups.push(backup)
-    await client.post('/api/block/updateBlock', {
-      id: action.docId,
-      dataType: 'markdown',
-      data: action.markdown,
-    })
-    const kramdown = await readKramdown(client, action.docId)
-    if (extractToolMarker(kramdown) !== expectedHashFromMarkdown(action.markdown)) {
-      throw new SiyuanToolsError(`工具文档更新后读回校验失败：${action.hpath}`)
-    }
-    docMap.set(action.name, action.docId)
-    updated.push({ name: action.name, hpath: action.hpath, docId: action.docId, backup })
-  }
 
-  // 总览需要真实 docId 生成链接；若前面有新建文档，总览一定重建。
-  const indexMarkdown = renderToolsIndex(plan.entries, docMap)
-  let indexAction = 'unchanged'
-  let indexId = plan.index.docId || null
-  let indexBackup = null
-  const existingIndex = indexId ? await queryDocByHpath(client, SIYUAN_TOOL_INDEX_HPATH) : null
-  if (existingIndex) {
-    indexId = existingIndex.id
-    const current = await readKramdown(client, indexId)
-    if (extractToolMarker(current, 'index') !== expectedHashFromMarkdown(indexMarkdown, 'index')) {
-      indexBackup = writeDocBackup(dshHome, '工具根文档总览', current, now)
-      if (indexBackup) backups.push(indexBackup)
+    for (const action of plan.toolActions) {
+      if (action.action === 'unchanged') {
+        unchanged.push(action.name)
+        docMap.set(action.name, action.docId)
+        continue
+      }
+      if (action.action === 'create') {
+        const existing = await queryDocByHpath(client, action.hpath)
+        if (existing) {
+          throw new SiyuanToolsError(`${action.hpath} 在同步期间已存在，已中止写入；请重新运行 hunyi sync siyuan`)
+        }
+        const result = await client.post('/api/filetree/createDocWithMd', {
+          notebook: plan.root.box,
+          path: action.hpath,
+          markdown: action.markdown,
+        })
+        let docId = typeof result === 'string' ? result : result?.id
+        if (!docId) {
+          const found = await queryDocByHpath(client, action.hpath)
+          docId = found?.id
+        }
+        if (!docId) throw new SiyuanToolsError(`创建工具文档后无法定位：${action.hpath}`)
+        const kramdown = await readKramdown(client, docId)
+        if (extractToolMarker(kramdown) !== expectedHashFromMarkdown(action.markdown)) {
+          throw new SiyuanToolsError(`工具文档创建后读回校验失败：${action.hpath}`)
+        }
+        docMap.set(action.name, docId)
+        created.push({ name: action.name, hpath: action.hpath, docId })
+        continue
+      }
+      // 更新前重新读取当前文档，防止确认期间并发修改被覆盖；备份使用刚读取的最新内容。
+      const fresh = await readKramdown(client, action.docId)
+      if (normalizeKramdown(fresh) !== normalizeKramdown(action.current || '')) {
+        throw new SiyuanToolsError(`${action.hpath} 在同步期间被其他进程修改，已中止写入；请重新运行 hunyi sync siyuan`)
+      }
+      const backup = writeDocBackup(dshHome, action.name, fresh, now)
+      if (backup) backups.push(backup)
       await client.post('/api/block/updateBlock', {
-        id: indexId,
+        id: action.docId,
         dataType: 'markdown',
-        data: indexMarkdown,
+        data: action.markdown,
       })
-      indexAction = 'update'
+      const kramdown = await readKramdown(client, action.docId)
+      if (extractToolMarker(kramdown) !== expectedHashFromMarkdown(action.markdown)) {
+        throw new SiyuanToolsError(`工具文档更新后读回校验失败：${action.hpath}`)
+      }
+      docMap.set(action.name, action.docId)
+      updated.push({ name: action.name, hpath: action.hpath, docId: action.docId, backup })
     }
-  } else {
-    const result = await client.post('/api/filetree/createDocWithMd', {
-      notebook: plan.root.box,
-      path: SIYUAN_TOOL_INDEX_HPATH,
-      markdown: indexMarkdown,
-    })
-    indexId = typeof result === 'string' ? result : result?.id
-    if (!indexId) {
-      const found = await queryDocByHpath(client, SIYUAN_TOOL_INDEX_HPATH)
-      indexId = found?.id
+
+    // 总览需要真实 docId 生成链接；若前面有新建文档，总览一定重建。
+    const indexMarkdown = renderToolsIndex(plan.entries, docMap)
+    const existingIndex = indexId ? await queryDocByHpath(client, SIYUAN_TOOL_INDEX_HPATH) : null
+    if (existingIndex) {
+      indexId = existingIndex.id
+      const current = await readKramdown(client, indexId)
+      if (normalizeKramdown(current) !== normalizeKramdown(plan.index.current || '')) {
+        throw new SiyuanToolsError(`${SIYUAN_TOOL_INDEX_HPATH} 在同步期间被其他进程修改，已中止写入；请重新运行 hunyi sync siyuan`)
+      }
+      if (extractToolMarker(current, 'index') !== expectedHashFromMarkdown(indexMarkdown, 'index')) {
+        indexBackup = writeDocBackup(dshHome, '工具根文档总览', current, now)
+        if (indexBackup) backups.push(indexBackup)
+        await client.post('/api/block/updateBlock', {
+          id: indexId,
+          dataType: 'markdown',
+          data: indexMarkdown,
+        })
+        indexAction = 'update'
+      }
+    } else {
+      if (plan.index.current) {
+        throw new SiyuanToolsError(`${SIYUAN_TOOL_INDEX_HPATH} 在同步期间被删除或修改，已中止写入；请重新运行 hunyi sync siyuan`)
+      }
+      const existingNow = await queryDocByHpath(client, SIYUAN_TOOL_INDEX_HPATH)
+      if (existingNow) {
+        throw new SiyuanToolsError(`${SIYUAN_TOOL_INDEX_HPATH} 在同步期间已存在，已中止写入；请重新运行 hunyi sync siyuan`)
+      }
+      const result = await client.post('/api/filetree/createDocWithMd', {
+        notebook: plan.root.box,
+        path: SIYUAN_TOOL_INDEX_HPATH,
+        markdown: indexMarkdown,
+      })
+      indexId = typeof result === 'string' ? result : result?.id
+      if (!indexId) {
+        const found = await queryDocByHpath(client, SIYUAN_TOOL_INDEX_HPATH)
+        indexId = found?.id
+      }
+      if (!indexId) {
+        throw new SiyuanToolsError(`工具总览创建后无法定位文档 id：${SIYUAN_TOOL_INDEX_HPATH}`)
+      }
+      indexAction = 'create'
     }
-    indexAction = 'create'
-  }
-  if (indexId) {
     const readback = await readKramdown(client, indexId)
     if (extractToolMarker(readback, 'index') !== expectedHashFromMarkdown(indexMarkdown, 'index')) {
       throw new SiyuanToolsError('工具总览写入后读回校验失败')
     }
+  } catch (error) {
+    try {
+      error.siyuanToolsProgress = {
+        created,
+        updated,
+        unchanged,
+        categoryCreated,
+        backups,
+        indexAction,
+        indexId,
+        indexBackup,
+        docMap: Object.fromEntries(docMap.entries()),
+      }
+    } catch {
+      // ignore attach failure
+    }
+    throw error
   }
 
   const changed = created.length > 0 || updated.length > 0 || categoryCreated.length > 0 || indexAction !== 'unchanged'

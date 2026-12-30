@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -146,6 +146,12 @@ function makeFixture(options = {}) {
     ['drawer-principles', { id: 'drawer-principles', key: 'hunyi/principles', content: PRINCIPLE_SEED }],
   ])
   if (options.toolsSeed) drawers.get('drawer-tools').content = options.toolsSeed
+  if (options.emptyToolsAv) av.keyValues = []
+  if (options.singleToolAv) {
+    for (const kv of av.keyValues) {
+      kv.values = (kv.values || []).filter((value) => (value.blockID || value.rowID) === 'row-1')
+    }
+  }
 
   const hubCalls = []
   const siyuanCalls = []
@@ -407,6 +413,34 @@ test('同步字段合并保留人工维护的项目进度与已校准原则', ()
   assert.equal(calibrated.fields['偏离信号'], '当出现 X 时提醒')
   assert.equal(calibrated.fields['适用复查点'], '新建项目 / 周回顾')
 
+  // 来源原文变化后，未人工校准（自动复制旧原文）的可操作表述应跟随新原文刷新
+  const refreshed = mergePrincipleFields({
+    name: 'P-2 · 原则',
+    fields: {
+      原文: '新原文：先验证再行动并记录结论',
+      可操作表述: '新原文：先验证再行动并记录结论',
+      偏离信号: '待人工校准：...',
+      适用复查点: '周回顾',
+      来源: '思源 /原则',
+    },
+  }, {
+    原文: '旧原文：先验证再行动',
+    可操作表述: '旧原文：先验证再行动',
+    偏离信号: '待人工校准：旧信号',
+    适用复查点: '周回顾 / 给建议',
+  })
+  assert.equal(refreshed.fields['可操作表述'], '新原文：先验证再行动并记录结论')
+  assert.equal(refreshed.fields['适用复查点'], '周回顾')
+
+  // 未校准的旧偏离信号/复查点属于自动提取内容，重新同步时跟随来源映射刷新
+  const uncalibrated = mergePrincipleFields(principle, {
+    可操作表述: '原文',
+    偏离信号: '待人工校准：在「周回顾 / 给建议」复查点出现与该原则相反或未执行的做法',
+    适用复查点: '周回顾 / 给建议',
+  })
+  assert.equal(uncalibrated.fields['偏离信号'], '待人工校准：...')
+  assert.equal(uncalibrated.fields['适用复查点'], '周回顾')
+
   const tool = {
     name: '工具A',
     fields: {
@@ -420,18 +454,127 @@ test('同步字段合并保留人工维护的项目进度与已校准原则', ()
     文档: '/自定义/文档',
     工程位置: '~/software/tool-a',
     启动命令: './start.sh',
+    初始化: '运行安装脚本',
+    自检: 'tool-a --version',
+    恢复: '重装 tool-a',
+    备注: '保留备注',
     个人偏好: '偏好用快捷键调用',
     升级: '每年检查一次版本',
   })
   assert.equal(mergedTool.fields['文档'], '/概念笔记(N)/归档/工具旧稿/个人工具总管')
   assert.equal(mergedTool.fields['工程位置'], '~/software/tool-a')
   assert.equal(mergedTool.fields['启动命令'], './start.sh')
+  assert.equal(mergedTool.fields['初始化'], '运行安装脚本')
+  assert.equal(mergedTool.fields['自检'], 'tool-a --version')
+  assert.equal(mergedTool.fields['恢复'], '重装 tool-a')
+  assert.equal(mergedTool.fields['备注'], '保留备注')
   assert.equal(mergedTool.fields['个人偏好'], '偏好用快捷键调用')
   assert.equal(mergedTool.fields['升级'], '每年检查一次版本')
   // 源表新增的文档字段优先于旧值
   const explicitDoc = mergeToolFields({ ...tool, fields: { ...tool.fields, 文档: '/新/文档' } }, { 文档: '/旧/文档', 个人偏好: '保留' })
   assert.equal(explicitDoc.fields['文档'], '/新/文档')
   assert.equal(explicitDoc.fields['个人偏好'], '保留')
+
+  // AV 未显式提供文档时（docDefault）保留 Hunyi 侧手工维护的文档
+  const defaultDoc = mergeToolFields({
+    name: '工具B',
+    docDefault: true,
+    fields: { 名称: '工具B', 类别: '在线服务', 文档: '/默认/文档' },
+  }, { 文档: '/手工/文档', 工程位置: '~/software/b' })
+  assert.equal(defaultDoc.fields['文档'], '/手工/文档')
+  assert.equal(defaultDoc.fields['工程位置'], '~/software/b')
+  assert.equal('docDefault' in defaultDoc, false)
+})
+
+test('planSectionMerge 保留受管章节之外的原始空行与内容', () => {
+  const current = '# 示例\n\n\n## 说明\n\n保留空行\n\n\n## 工具\n\n### 手工工具\n- 名称：手工工具\n\n\n## 尾部\n\n\n结束\n'
+  const plan = planSectionMerge(current, {
+    heading: '工具',
+    placeholder: '（尚未登记工具）',
+    fieldOrder: ['名称'],
+    entries: [{ name: '工具A', fields: { 名称: '工具A', 来源: '思源 /工具/个人工具总管' } }],
+  })
+  assert.equal(plan.changed, true)
+  assert.ok(plan.content.includes('## 说明\n\n保留空行\n\n\n## 工具'))
+  assert.ok(plan.content.includes('## 尾部\n\n\n结束'))
+  assert.match(plan.content, /### 工具A/)
+})
+
+test('readSiyuanTools 默认文档标记与手工文档保留', async () => {
+  const fx = makeFixture()
+  const client = {
+    async post(apiPath, body) {
+      const response = await fx.fetchImpl(`http://127.0.0.1:51676${apiPath}`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      })
+      return (await response.json()).data
+    },
+  }
+  const result = await readSiyuanTools(client)
+  assert.equal(result.tools[0].docDefault, true)
+})
+
+test('同步空识别保护：识别为 0 时拒绝移除现有受管条目', async () => {
+  const toolsSeed = `# 浑仪 · 工具注册表（hunyi/tools）\n\n## 工具\n\n### 旧工具\n- 名称：旧工具\n- 类别：命令行\n- 状态：在用\n- 来源：思源 /概念笔记(N)/工具/旧稿与归档/个人工具总管\n`
+  const fx = makeFixture({ toolsSeed, emptyToolsAv: true })
+  const out = sink()
+  await assert.rejects(
+    () => runSyncSiyuan({ env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, only: 'tools', yes: true, stdout: out }),
+    /识别结果为 0.*--allow-shrink/,
+  )
+  assert.equal(fx.hubCalls.filter((call) => call.name === 'mempalace_update_drawer').length, 0)
+})
+
+test('项目归档目录识别与 deriveStatus 收紧', async () => {
+  const { __test } = await import('../dsh-hunyi/src/siyuan-sync.js')
+  assert.equal(__test.deriveStatus('项目X', '状态：里程碑达成', '/项目/项目X'), '进行中')
+  assert.equal(__test.deriveStatus('项目X', '已完成并交付', '/项目/项目X'), '完成')
+  assert.equal(__test.deriveStatus('项目X', '', '/项目/归档/项目X'), '归档')
+
+  const client = {
+    async post(apiPath, body) {
+      if (apiPath !== '/api/query/sql') return {}
+      assert.match(body.stmt, /项目\/归档/)
+      return [{
+        id: 'doc-archive',
+        hpath: '/项目/归档/旧项目',
+        content: '旧项目',
+        updated: '20261230000000',
+      }, {
+        id: 'doc-archive-empty',
+        hpath: '/项目/归档/空容器',
+        content: '空容器',
+        updated: '20261230000000',
+      }]
+    },
+    async get() { return {} },
+  }
+  // 为 getBlockKramdown 单独提供 client 包装
+  const wrapped = {
+    async post(apiPath, body) {
+      if (apiPath === '/api/block/getBlockKramdown') {
+        return { kramdown: body.id === 'doc-archive' ? '# 旧项目\n\n> 项目摘要\n' : '# 空容器\n\n' }
+      }
+      return client.post(apiPath, body)
+    },
+  }
+  const result = await readSiyuanProjects(wrapped)
+  assert.equal(result.projects.length, 1)
+  assert.equal(result.projects[0].name, '旧项目')
+  assert.equal(result.projects[0].fields['状态'], '归档')
+  assert.equal(result.projects[0].archivedByPath, true)
+  assert.equal(result.skipped.length, 1)
+  const merged = mergeProjectFields(result.projects[0], { 状态: '进行中', 下一步: '人工下一步' })
+  assert.equal(merged.fields['状态'], '归档')
+  assert.equal(merged.fields['下一步'], '人工下一步')
+})
+
+test('原则同步来源映射只使用三个固定复查点，不含给建议', () => {
+  const kramdown = '# 原则\n\n> 测试原则：先验证再行动，不要凭猜测下结论\n'
+  const items = extractPrincipleCandidates(kramdown, '/主题知识(K)/我的/个人素养与思维方法培养')
+  assert.equal(items.length, 1)
+  assert.equal(items[0].fields['适用复查点'], '周回顾')
+  for (const item of items) assert.ok(!item.fields['适用复查点'].includes('给建议'))
 })
 
 test('readSiyuanTools 按固定路径解析 AttributeView 行', async () => {
@@ -455,6 +598,116 @@ test('readSiyuanTools 按固定路径解析 AttributeView 行', async () => {
   assert.equal(result.tools[1].fields['文档'], '/概念笔记(N)/工具/在线服务/工具B')
   assert.equal(result.tools[0].fields['来源'], '思源 /概念笔记(N)/归档/工具旧稿/个人工具总管')
   assert.equal(result.sources[0].avId, 'av-tools')
+  assert.equal(result.sources[0].count, 2)
+})
+
+test('readSiyuanProjects 来源计数按直接子文档统计，归档项目不重复计入项目目录', async () => {
+  const rows = [
+    { id: 'd1', hpath: '/项目/普通项目', content: '普通项目', updated: '20261230000000' },
+    { id: 'd2', hpath: '/项目/归档/旧项目', content: '旧项目', updated: '20261230000000' },
+    { id: 'd3', hpath: '/项目/归档', content: '归档容器', updated: '20261230000000' },
+  ]
+  let stmt = ''
+  const wrapped = {
+    async post(apiPath, body) {
+      if (apiPath === '/api/query/sql') {
+        stmt = body.stmt
+        return rows
+      }
+      if (apiPath === '/api/block/getBlockKramdown') {
+        return { kramdown: body.id === 'd3' ? '# 归档容器\n\n有正文的目录容器\n' : `# 项目\n\n> 摘要 ${body.id}\n` }
+      }
+      return {}
+    },
+  }
+  const result = await readSiyuanProjects(wrapped)
+  assert.equal(result.projects.length, 2)
+  assert.deepEqual(result.sources.map((source) => [source.hpath, source.count]), [
+    ['/项目', 1],
+    ['/项目/归档', 1],
+  ])
+  assert.equal((stmt.match(/NOT LIKE/g) || []).length, 2)
+  assert.ok(result.projects.some((project) => project.name === '旧项目' && project.fields['状态'] === '归档'))
+})
+
+test('同步骤降保护覆盖 2→1 边界，dry-run 只警告不抛错并可预览', async () => {
+  const toolsSeed = `# 浑仪 · 工具注册表（hunyi/tools）
+
+## 工具
+
+### 工具A
+- 名称：工具A
+- 类别：命令行
+- 状态：在用
+- 来源：思源 /概念笔记(N)/归档/工具旧稿/个人工具总管
+
+### 工具B
+- 名称：工具B
+- 类别：在线服务
+- 状态：在用
+- 来源：思源 /概念笔记(N)/归档/工具旧稿/个人工具总管
+`
+  const fx = makeFixture({ toolsSeed, singleToolAv: true })
+  const dryOut = sink()
+  const dry = await runSyncSiyuan({
+    env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, only: 'tools', dryRun: true, stdout: dryOut,
+  })
+  assert.equal(dry.code, 0)
+  assert.ok(dry.warnings.some((warning) => /骤降（2 → 1）/.test(warning)))
+  assert.match(dryOut.text, /dry-run 未写入/)
+  assert.equal(fx.hubCalls.filter((call) => call.name === 'mempalace_update_drawer').length, 0)
+
+  await assert.rejects(
+    () => runSyncSiyuan({ env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, only: 'tools', yes: true, stdout: sink() }),
+    /骤降（2 → 1）.*--allow-shrink/,
+  )
+
+  const allowed = await runSyncSiyuan({
+    env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, only: 'tools', yes: true, allowShrink: true, stdout: sink(),
+  })
+  assert.equal(allowed.ok, true)
+  assert.ok(!fx.drawers.get('drawer-tools').content.includes('### 工具B'))
+})
+
+test('自定义归档目录首次同步的归档项目状态为归档', async () => {
+  const wrapped = {
+    async post(apiPath, body) {
+      if (apiPath === '/api/query/sql') {
+        return [{ id: 'd-arch', hpath: '/项目/旧项目/老项目', content: '老项目', updated: '20261230000000' }]
+      }
+      if (apiPath === '/api/block/getBlockKramdown') return { kramdown: '# 老项目\n\n> 旧项目摘要\n' }
+      return {}
+    },
+  }
+  const result = await readSiyuanProjects(wrapped, {
+    projectDirs: ['/项目'],
+    projectArchiveDirs: ['/项目/旧项目'],
+  })
+  assert.equal(result.projects.length, 1)
+  assert.equal(result.projects[0].fields['状态'], '归档')
+  const merged = mergeProjectFields(result.projects[0], undefined)
+  assert.equal(merged.fields['状态'], '归档')
+})
+
+test('readSiyuanProjects LIKE 查询转义目录名中的 %、_ 与反斜杠', async () => {
+  let captured = ''
+  const client = {
+    async post(apiPath, body) {
+      if (apiPath === '/api/query/sql') {
+        captured = body.stmt
+        return []
+      }
+      return {}
+    },
+  }
+  await readSiyuanProjects(client, {
+    projectDirs: ['/项目_100%\\x'],
+    projectArchiveDirs: ['/项目_100%\\x/归档'],
+  })
+  assert.ok(captured.includes("ESCAPE '\\'"))
+  assert.ok(captured.includes('项目\\_100\\%\\\\x/%'))
+  assert.ok(captured.includes('项目\\_100\\%\\\\x/%/%'))
+  assert.ok(!captured.includes('%\\\\x/\\%'))
 })
 
 test('runSyncSiyuan 预览/取消/确认识别 tools 与 projects 并保留手工条目', async () => {
@@ -502,7 +755,11 @@ test('runSyncSiyuan 预览/取消/确认识别 tools 与 projects 并保留手�
   assert.equal(fx.hubCalls.filter((call) => call.name === 'mempalace_update_drawer').length, 2)
   // tools 抽屉、projects 抽屉、根文档索引
   assert.equal(applied.backups.length, 3)
-  for (const backup of applied.backups) assert.ok(existsSync(backup))
+  for (const backup of applied.backups) {
+    assert.ok(existsSync(backup))
+    assert.equal(statSync(backup).mode & 0o777, 0o600)
+    assert.equal(statSync(path.dirname(backup)).mode & 0o777, 0o700)
+  }
   assert.ok(applied.receipt && existsSync(applied.receipt))
 
   const toolsContent = fx.drawers.get('drawer-tools').content

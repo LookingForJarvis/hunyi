@@ -60,7 +60,7 @@ export function normalizeLogicalKey(sourceFile) {
   const value = sourceFile.trim()
   if (!value) return null
   if (value === 'core') return 'hunyi/core'
-  if (/^hunyi\/[A-Za-z0-9_./-]+$/.test(value)) return value
+  if (/^hunyi\/[A-Za-z0-9_./-]+$/.test(value) && !value.includes('..')) return value
   return null
 }
 
@@ -69,8 +69,9 @@ export function normalizeLogicalKey(sourceFile) {
  */
 export function logicalKeyFromPreview(preview) {
   if (typeof preview !== 'string') return null
-  const match = /逻辑 key[：:]\s*`(hunyi\/[A-Za-z0-9_./-]+)`/.exec(preview)
-  return match ? match[1] : null
+  const header = preview.split(/\r?\n/).slice(0, 12).join('\n')
+  const match = /^(?:>\s*)?逻辑 key[：:]\s*`(hunyi\/[A-Za-z0-9_./-]+)`/m.exec(header)
+  return match && !match[1].includes('..') ? match[1] : null
 }
 
 /**

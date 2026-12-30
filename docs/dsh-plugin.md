@@ -21,7 +21,7 @@
 ~~~markdown
 ## 浑仪
 规则与状态以 MemPalace `hunyi/*` 为唯一事实源；需要时先读 `hunyi/core`，按索引渐进展开。
-触发口令：新建项目、更新项目、周回顾、给建议、浑仪帮助。
+触发口令：新建项目、更新项目、周回顾、给建议、浑仪升级、浑仪帮助（工具维护：查工具/登记工具）。
 写入 MemPalace 前先预览并得到用户确认；不要复制规则正文，不要修改思源或配置文件。
 ~~~
 
@@ -45,9 +45,11 @@
 - **从零一条命令安装**：`./bin/hunyi install`。先预览并确认；没有 MemPalace 时通过 `uv` 安装（缺 uv 时尝试 Homebrew），没有 hub 时启动本机单写者（macOS 写 LaunchAgent），再用标准命令 `dsh plugin --profile desktop add ./dsh-hunyi` 安装插件，最后只补缺失的 `hunyi/*` 种子并运行 doctor。支持 `--dry-run` 预览与 `--yes` 跳过确认。
 - **仅安装插件（标准命令）**：`dsh plugin --profile desktop add ./dsh-hunyi`（桌面端实际启动的 profile）；隔离验证用 `dsh plugin --profile hunyi add ./dsh-hunyi`。插件包自带的 `cordis.patch.yml` 已装配 MCP、提示指针、门禁与审计，**安装不需要额外配置脚本或 `hunyi setup`**。
 - `hunyi init`：要求 MemPalace hub 已就绪；读取 `wing_hunyi` 已有逻辑 key，只对缺失的 `hunyi/core`、`hunyi/skills/*`、`hunyi/principles`、`hunyi/tools`、`hunyi/projects`、`hunyi/log`、`hunyi/review` 提出种子草案，预览 → 确认 → 写入 → 读回校验，不覆盖已有数据。
-- `hunyi doctor`：默认只读检查 hub、MCP 连接、prompt 指针、门禁白名单版本、适配器清单、日志可写性；输出“正常/异常/盲区”与精确修复建议。`apply` 需确认并保留回滚记录；`probe` 提供可粘贴到新会话的测试用例（读 `hunyi/core`、验证写拦截），不自动开新会话烧 token。
+- `hunyi doctor`：默认只读检查 dsh CLI/版本、profile 与插件、组合配置、hub 健康与单写者、只读白名单版本、`wing_hunyi` 逻辑 key（缺失/重复/别名冲突）、本地审计目录与写入告警（含 `audit-error.json` 与当月文件可写性）、OpenCode/思源适配与门禁、适配器清单与能力声明；输出“正常/异常/盲区”与精确修复建议。`doctor --apply` 需预览并确认后修复受管适配器（复用 setup 的备份/读回）、更新 `$DSH_HOME/hunyi/adapters.json` 适配器清单并写回执/失败回执；`--dry-run`/`--json` 可用。`probe` 提供可粘贴到新会话的测试用例（读 `hunyi/core`、验证写拦截），不自动开新会话烧 token。
+- 只读体检：`hunyi tools check|list`（工具字段/运维盲区/文档镜像/工程位置）、`hunyi projects check|list`（进行中 ≤3、缺下一步/卡点/陈旧、聚焦建议）、`hunyi principles check|list --checkpoint <新建项目|项目更新|周回顾>`（三个固定复查点，待校准信号仅供参考）；均不改数据、不执行自检命令。
+- 参数校验：`--days` 为 1–365 整数、`--weekday/--hour/--minute` 范围校验、`--only/--source/--job` 白名单校验、`--checkpoint` 只允许 新建项目 / 项目更新 / 周回顾（`principles check` 必填）、`tools/projects list` 的 `--category/--status` 枚举校验、`setup` 必须显式指定适配器；参数错误退出码 2。
 - `hunyi help`：类似 man/help，给出完整使用示例（新建项目、更新项目、周回顾、给建议、工具维护、doctor）。
-- 管理工具 `bin/hunyi` 并入插件仓库，作为统一入口；后期再考虑 `/hunyi` 斜杠命令。
+- 管理工具 `bin/hunyi` 并入插件仓库，作为统一入口；OpenCode 的 `/hunyi` 斜杠命令由 `hunyi setup opencode` 管理（入口路由，不复制规则正文）。
 
 ## 配置示意
 

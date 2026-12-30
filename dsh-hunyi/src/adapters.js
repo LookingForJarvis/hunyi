@@ -3,22 +3,20 @@
  * 1. 仅在 AGENTS.md 中维护带标记的托管块（≤5 行入口指针）；
  * 2. 在 opencode.json 的 permissions 中追加受管写门禁规则：
  *    mempalace_* → ask，hub 标记 readOnlyHint 的工具 → allow（规则由 setup opencode 管理）。
- * 3. 只读检查 opencode.json(c) 是否配置了本机 MemPalace remote MCP。
+ * 3. 在 opencode.json / opencode.jsonc 中补齐/更新本机 MemPalace remote MCP（保留其他 MCP），
+ *    并维护带 hunyi:managed 标记的 /hunyi 斜杠命令。
  */
 import {
-  chmodSync,
   existsSync,
-  mkdirSync,
   readFileSync,
-  renameSync,
   statSync,
   unlinkSync,
-  writeFileSync,
 } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { confirmAction } from './confirm.js'
 import { POINTER_TEXT } from './config.js'
+import { atomicWriteFile, uniqueBackupPath, writePrivateFile } from './fs-util.js'
 import { checkHubHealth, createHubClient } from './hub.js'
 import { writeReceipt } from './init.js'
 import { hunyiStateDir, hubUrls, resolveDshHome } from './paths.js'
@@ -684,8 +682,7 @@ function readGateState(dshHome) {
 
 function writeGateState(dshHome, state) {
   const file = gateStatePath(dshHome)
-  mkdirSync(path.dirname(file), { recursive: true })
-  writeFileSync(file, `${JSON.stringify(state, null, 2)}\n`, 'utf8')
+  atomicWriteFile(file, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 })
   return file
 }
 
@@ -960,7 +957,52 @@ export function inspectOpenCodeGate(options = {}) {
 
   const expected = buildOpenCodeGateRules(options.readOnlyTools, { serverName })
   const tail = permissions.slice(-expected.length)
-  if (rulesArrayEqual(tail, expected)) {
+  const tailMatches = rulesArrayEqual(tail, expected)
+  const managedState = readGateState(dshHome)
+  const previousManagedRules = Array.isArray(managedState?.managedRules) ? managedState.managedRules : []
+  // 冲突检测独立于尾部是否匹配：找出尾部旧受管门禁块（broad ask + 只读 allow 后缀）之前
+  // 是否还有用户手写的 mempalace_* 规则，它们可能覆盖受管门禁。
+  let conflictPrefix = permissions
+  if (tailMatches) {
+    conflictPrefix = permissions.slice(0, -expected.length)
+  } else {
+    let broadIndex = -1
+    for (let i = permissions.length - 1; i >= 0; i -= 1) {
+      const normalized = normalizeRule(permissions[i])
+      if (normalized && normalized.action === `${serverName}_*` && normalized.effect === 'ask') {
+        broadIndex = i
+        break
+      }
+    }
+    if (broadIndex >= 0) {
+      const suffix = permissions.slice(broadIndex + 1)
+      const suffixManaged = suffix.every((rule) => {
+        const normalized = normalizeRule(rule)
+        return normalized && normalized.action.startsWith(`${serverName}_`) && normalized.effect === 'allow'
+      })
+      if (suffixManaged) conflictPrefix = permissions.slice(0, broadIndex)
+    }
+  }
+  const conflicts = conflictPrefix.filter((rule) => {
+    if (!tailMatches && previousManagedRules.some((managed) => ruleEquals(managed, rule))) return false
+    const normalized = normalizeRule(rule)
+    return normalized && normalized.action.startsWith(`${serverName}_`)
+  })
+  if (conflicts.length > 0) {
+    return {
+      status: 'conflict',
+      rules: expected,
+      conflicts,
+      check: {
+        id: 'opencode-gate',
+        title: 'OpenCode 写门禁',
+        status: 'warn',
+        message: `OpenCode 写门禁存在冲突：受管规则之前已有 ${conflicts.length} 条 ${serverName}_* 规则（${conflicts.map((rule) => `${rule.action}→${rule.effect}`).join('、')}），可能覆盖只读放行/确认规则`,
+        fix: '检查并手工合并/移走冲突规则后重新运行 hunyi setup opencode；不要同时在前面保留 mempalace_* allow/ask 规则',
+      },
+    }
+  }
+  if (tailMatches) {
     return {
       status: 'active',
       rules: expected,
@@ -1081,7 +1123,7 @@ export function inspectOpenCodeAdapter(options = {}) {
       status: 'ok',
       message: `托管块已安装且与当前指针一致；MemPalace MCP 已配置（${mcp.url}）；写门禁 permissions 已配置；斜杠命令 ${command.status === 'managed' ? '已安装' : '未安装'}；审计通过本地会话库按需导入（非实时）`,
     }
-  } else if (gate.status === 'missing' || gate.status === 'drifted' || gate.status === 'unknown') {
+  } else if (gate.status === 'missing' || gate.status === 'drifted' || gate.status === 'unknown' || gate.status === 'conflict') {
     status = 'partial'
     check = {
       id: 'opencode-adapter',
@@ -1153,23 +1195,13 @@ function timestampForFile(date = new Date()) {
 
 function writeBackup(dshHome, target, content, now) {
   const dir = path.join(dshHome, 'hunyi', 'state', 'backups', 'opencode')
-  mkdirSync(dir, { recursive: true })
-  const backup = path.join(dir, `${path.basename(target)}.${timestampForFile(now)}.bak`)
-  writeFileSync(backup, content, 'utf8')
+  const backup = uniqueBackupPath(dir, `${path.basename(target)}.${timestampForFile(now)}`, '.bak')
+  writePrivateFile(backup, content)
   return backup
 }
 
 function atomicWrite(file, content, mode) {
-  mkdirSync(path.dirname(file), { recursive: true })
-  const tmp = `${file}.hunyi-tmp-${process.pid}-${Date.now()}`
-  writeFileSync(tmp, content, 'utf8')
-  const targetMode = Number.isInteger(mode) ? mode : 0o644
-  try {
-    chmodSync(tmp, targetMode)
-  } catch {
-    // ignore chmod failure; content is already written
-  }
-  renameSync(tmp, file)
+  return atomicWriteFile(file, content, { mode })
 }
 
 /**
@@ -1187,7 +1219,8 @@ export async function runSetupOpenCode(options = {}) {
   const now = options.now || new Date()
   const pointerText = options.pointerText || POINTER_TEXT
 
-  const existing = existsSync(target) ? readFileSync(target, 'utf8') : ''
+  const targetExisted = existsSync(target)
+  const existing = targetExisted ? readFileSync(target, 'utf8') : ''
   const blockPlan = remove ? removeManagedBlock(existing) : applyManagedBlock(existing, pointerText)
   if (!blockPlan.ok) throw new AdapterError(blockPlan.error)
 
@@ -1212,8 +1245,24 @@ export async function runSetupOpenCode(options = {}) {
     serverName: options.serverName || OPENCODE_SERVER_NAME,
   })
   if (!gatePlan.ok) throw new AdapterError(gatePlan.error)
+  const gateExisted = existsSync(gatePlan.file)
   const commandPlan = planOpenCodeCommand({ paths, remove })
   if (!commandPlan.ok) throw new AdapterError(commandPlan.error)
+  if (!remove) {
+    const gateState = inspectOpenCodeGate({
+      env,
+      paths,
+      dshHome,
+      serverName: options.serverName || OPENCODE_SERVER_NAME,
+      readOnlyTools,
+    })
+    if (gateState.status === 'conflict') {
+      throw new AdapterError(
+        `${gateState.check.message}。请先在 ${gatePlan.file} 手工合并/移走冲突的 ${options.serverName || OPENCODE_SERVER_NAME}_* 规则，再重新运行 hunyi setup opencode`,
+      )
+    }
+  }
+  const commandSnapshot = existsSync(commandPlan.file) ? readFileSync(commandPlan.file, 'utf8') : null
 
   const changed = Boolean(blockPlan.changed || gatePlan.changed || commandPlan.changed)
   if (!changed) {
@@ -1320,81 +1369,121 @@ export async function runSetupOpenCode(options = {}) {
     }
   }
 
+  const currentTargetExists = existsSync(target)
+  if (currentTargetExists !== targetExisted || (targetExisted && readFileSync(target, 'utf8') !== existing)) {
+    throw new AdapterError(`${target} 在确认期间被其他进程修改，已中止写入；请重新运行 hunyi setup opencode`)
+  }
+  const currentGateExists = existsSync(gatePlan.file)
+  if (currentGateExists !== gateExisted || (gateExisted && readFileSync(gatePlan.file, 'utf8') !== gatePlan.raw)) {
+    throw new AdapterError(`${gatePlan.file} 在确认期间被其他进程修改，已中止写入；请重新运行 hunyi setup opencode`)
+  }
+  const currentCommand = existsSync(commandPlan.file) ? readFileSync(commandPlan.file, 'utf8') : null
+  if (currentCommand !== commandSnapshot) {
+    throw new AdapterError(`${commandPlan.file} 在确认期间被其他进程修改，已中止写入；请重新运行 hunyi setup opencode`)
+  }
+
   const backups = []
-  let mode
-  if (blockPlan.changed) {
-    if (existsSync(target)) {
-      mode = statSync(target).mode
-      backups.push(writeBackup(dshHome, target, existing, now))
-    }
-    atomicWrite(target, blockPlan.content, mode)
-  }
-  if (gatePlan.changed) {
-    const previousState = readGateState(dshHome)
-    const configMode = existsSync(gatePlan.file) ? statSync(gatePlan.file).mode : undefined
-    backups.push(writeBackup(dshHome, gatePlan.file, gatePlan.raw, now))
-    atomicWrite(gatePlan.file, gatePlan.nextContent, configMode)
-    writeGateState(dshHome, {
-      configFile: gatePlan.file,
-      serverName: options.serverName || OPENCODE_SERVER_NAME,
-      managedRules: gatePlan.rules,
-      addedMcpServer: remove
-        ? false
-        : Boolean(gatePlan.addedMcpServer || previousState?.addedMcpServer),
-      hadPermissionsField: gatePlan.hadPermissionsField,
-      updatedAt: now.toISOString(),
-    })
-  }
+  const appliedSteps = []
   let commandRemoved = false
-  if (commandPlan.changed) {
-    const commandExists = existsSync(commandPlan.file)
-    const commandMode = commandExists ? statSync(commandPlan.file).mode : undefined
-    if (commandExists) backups.push(writeBackup(dshHome, commandPlan.file, readFileSync(commandPlan.file, 'utf8'), now))
+  try {
+    let mode
+    if (blockPlan.changed) {
+      if (existsSync(target)) {
+        mode = statSync(target).mode
+        backups.push(writeBackup(dshHome, target, existing, now))
+      }
+      atomicWrite(target, blockPlan.content, mode)
+      appliedSteps.push('agents-block')
+    }
+    if (gatePlan.changed) {
+      const previousState = readGateState(dshHome)
+      const configMode = existsSync(gatePlan.file) ? statSync(gatePlan.file).mode : undefined
+      backups.push(writeBackup(dshHome, gatePlan.file, gatePlan.raw, now))
+      atomicWrite(gatePlan.file, gatePlan.nextContent, configMode)
+      writeGateState(dshHome, {
+        configFile: gatePlan.file,
+        serverName: options.serverName || OPENCODE_SERVER_NAME,
+        managedRules: gatePlan.rules,
+        addedMcpServer: remove
+          ? false
+          : Boolean(gatePlan.addedMcpServer || previousState?.addedMcpServer),
+        hadPermissionsField: gatePlan.hadPermissionsField,
+        updatedAt: now.toISOString(),
+      })
+      appliedSteps.push('gate-config')
+    }
+    if (commandPlan.changed) {
+      const commandExists = existsSync(commandPlan.file)
+      const commandMode = commandExists ? statSync(commandPlan.file).mode : undefined
+      if (commandExists) backups.push(writeBackup(dshHome, commandPlan.file, readFileSync(commandPlan.file, 'utf8'), now))
+      if (remove) {
+        unlinkSync(commandPlan.file)
+        commandRemoved = true
+      } else {
+        atomicWrite(commandPlan.file, commandPlan.content, commandMode)
+      }
+      appliedSteps.push('command')
+    }
+
+    // 读回校验
+    const readbackAgents = existsSync(target) ? readFileSync(target, 'utf8') : ''
+    const checkedBlock = inspectManagedBlock(readbackAgents)
     if (remove) {
-      unlinkSync(commandPlan.file)
-      commandRemoved = true
+      if (checkedBlock.status !== 'absent') throw new AdapterError('移除后读回校验失败：AGENTS.md 托管块仍存在')
+    } else if (
+      checkedBlock.status !== 'valid' ||
+      normalizeBlockText(checkedBlock.text) !== normalizeBlockText(renderManagedBlock(pointerText))
+    ) {
+      throw new AdapterError('写入后读回校验失败：AGENTS.md 托管块内容不一致')
+    }
+
+    const readbackCommand = inspectOpenCodeCommand(paths)
+    if (commandRemoved) {
+      if (readbackCommand.status !== 'absent') throw new AdapterError('移除后读回校验失败：OpenCode 斜杠命令文件仍存在')
+    } else if (commandPlan.changed && commandPlan.action !== 'skip-unmanaged') {
+      if (readbackCommand.status !== 'managed') throw new AdapterError('写入后读回校验失败：OpenCode 斜杠命令文件内容不一致')
+    }
+
+    const readbackConfig = parseJsonc(readFileSync(gatePlan.file, 'utf8'))
+    const readbackPermissions = Array.isArray(readbackConfig.permissions) ? readbackConfig.permissions : []
+    if (remove) {
+      const stillManaged = gatePlan.previousManaged.some((managed) =>
+        readbackPermissions.some((rule) => ruleEquals(rule, managed)),
+      )
+      if (stillManaged) throw new AdapterError('移除后读回校验失败：仍有 hunyi 管理的 permissions 规则')
+      if (gatePlan.removedMcpServer && readbackConfig.mcp?.servers?.mempalace) {
+        throw new AdapterError('移除后读回校验失败：mcp.servers.mempalace 仍存在')
+      }
     } else {
-      atomicWrite(commandPlan.file, commandPlan.content, commandMode)
+      if (!rulesArrayEqual(readbackPermissions.slice(-gatePlan.rules.length), gatePlan.rules)) {
+        throw new AdapterError('写入后读回校验失败：opencode.json 写门禁规则不一致')
+      }
+      const readbackMcp = readbackConfig.mcp?.servers?.mempalace
+      if (!readbackMcp || readbackMcp.type !== 'remote' || readbackMcp.url.replace(/\/+$/, '') !== expectedMcpUrl.replace(/\/+$/, '')) {
+        throw new AdapterError('写入后读回校验失败：opencode.json MemPalace MCP 配置不一致')
+      }
     }
-  }
-
-  // 读回校验
-  const readbackAgents = existsSync(target) ? readFileSync(target, 'utf8') : ''
-  const checkedBlock = inspectManagedBlock(readbackAgents)
-  if (remove) {
-    if (checkedBlock.status !== 'absent') throw new AdapterError('移除后读回校验失败：AGENTS.md 托管块仍存在')
-  } else if (
-    checkedBlock.status !== 'valid' ||
-    normalizeBlockText(checkedBlock.text) !== normalizeBlockText(renderManagedBlock(pointerText))
-  ) {
-    throw new AdapterError('写入后读回校验失败：AGENTS.md 托管块内容不一致')
-  }
-
-  const readbackCommand = inspectOpenCodeCommand(paths)
-  if (commandRemoved) {
-    if (readbackCommand.status !== 'absent') throw new AdapterError('移除后读回校验失败：OpenCode 斜杠命令文件仍存在')
-  } else if (commandPlan.changed && commandPlan.action !== 'skip-unmanaged') {
-    if (readbackCommand.status !== 'managed') throw new AdapterError('写入后读回校验失败：OpenCode 斜杠命令文件内容不一致')
-  }
-
-  const readbackConfig = parseJsonc(readFileSync(gatePlan.file, 'utf8'))
-  const readbackPermissions = Array.isArray(readbackConfig.permissions) ? readbackConfig.permissions : []
-  if (remove) {
-    const stillManaged = gatePlan.previousManaged.some((managed) =>
-      readbackPermissions.some((rule) => ruleEquals(rule, managed)),
+  } catch (error) {
+    const failedReceipt = writeReceipt(
+      dshHome,
+      'opencode-setup-failed',
+      {
+        kind: 'opencode-setup',
+        status: 'failed',
+        action: remove ? 'remove' : 'apply',
+        target,
+        configFile: gatePlan.file,
+        commandFile: commandPlan.file,
+        error: error?.message || String(error),
+        appliedSteps,
+        backups,
+      },
+      { now },
     )
-    if (stillManaged) throw new AdapterError('移除后读回校验失败：仍有 hunyi 管理的 permissions 规则')
-    if (gatePlan.removedMcpServer && readbackConfig.mcp?.servers?.mempalace) {
-      throw new AdapterError('移除后读回校验失败：mcp.servers.mempalace 仍存在')
-    }
-  } else {
-    if (!rulesArrayEqual(readbackPermissions.slice(-gatePlan.rules.length), gatePlan.rules)) {
-      throw new AdapterError('写入后读回校验失败：opencode.json 写门禁规则不一致')
-    }
-    const readbackMcp = readbackConfig.mcp?.servers?.mempalace
-    if (!readbackMcp || readbackMcp.type !== 'remote' || readbackMcp.url.replace(/\/+$/, '') !== expectedMcpUrl.replace(/\/+$/, '')) {
-      throw new AdapterError('写入后读回校验失败：opencode.json MemPalace MCP 配置不一致')
-    }
+    const backupNote = backups.length > 0
+      ? `；已完成的步骤：${appliedSteps.join('、') || '无'}；备份：${backups.join('、')}；失败回执：${failedReceipt || '写入失败'}`
+      : ''
+    throw new AdapterError(`${error?.message || String(error)}${backupNote}`)
   }
 
   const action = nextActionLabel(blockPlan, gatePlan, commandPlan, remove)

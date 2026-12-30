@@ -2,7 +2,7 @@
  * 本地路径与 dsh 宿主探测。
  * 所有路径都基于 DSH_HOME 或用户 home 动态计算，不把个人目录写死进代码。
  */
-import { accessSync, constants, existsSync } from 'node:fs'
+import { accessSync, constants, existsSync, readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
@@ -43,6 +43,118 @@ export function auditDirFromConfig(dshHome, configuredDir) {
     ? path.join(dshHome, value.slice('$DSH_HOME'.length).replace(/^[/\\]/, ''))
     : value
   return path.resolve(expanded)
+}
+
+/**
+ * 统一解析审计目录：显式参数 > HUNYI_AUDIT_DIR > 插件配置 audit.dir > 默认目录。
+ */
+export function resolveAuditDir(options = {}) {
+  const dshHome = options.dshHome || resolveDshHome(options.env)
+  if (options.explicit) return path.resolve(String(options.explicit))
+  const env = options.env || {}
+  if (env.HUNYI_AUDIT_DIR && String(env.HUNYI_AUDIT_DIR).trim()) {
+    return auditDirFromConfig(dshHome, env.HUNYI_AUDIT_DIR)
+  }
+  if (options.configured && String(options.configured).trim()) {
+    return auditDirFromConfig(dshHome, options.configured)
+  }
+  return defaultAuditDir(dshHome)
+}
+
+/**
+ * 从插件配置行（YAML 片段）解析 audit.dir；行内缩进与引号做宽松处理。
+ */
+export function parseAuditDirFromRow(raw) {
+  const lines = String(raw || '').split(/\r?\n/)
+  let auditIndent = null
+  for (const line of lines) {
+    const auditMatch = /^(\s*)audit:\s*$/.exec(line)
+    if (auditMatch) {
+      auditIndent = auditMatch[1].length
+      continue
+    }
+    const dirMatch = /^(\s*)dir:\s*(['"]?)([^#'"\n]+)\2\s*(?:#.*)?$/.exec(line)
+    if (dirMatch) {
+      const indent = dirMatch[1].length
+      if (auditIndent !== null && indent > auditIndent) {
+        return dirMatch[3].trim()
+      }
+    }
+    if (auditIndent !== null) {
+      const nonEmpty = /^(\s*)\S/.exec(line)
+      if (nonEmpty && nonEmpty[1].length <= auditIndent) auditIndent = null
+    }
+  }
+  return null
+}
+
+function findPluginRowText(text, id = 'hunyi') {
+  const lines = String(text || '').split(/\r?\n/)
+  const starts = []
+  for (let i = 0; i < lines.length; i += 1) {
+    const match = /^(\s*)- id:\s*(['"]?)([A-Za-z0-9_.:-]+)\2\s*$/.exec(lines[i])
+    if (match) starts.push({ index: i, indent: match[1].length, id: match[3] })
+  }
+  for (let i = 0; i < starts.length; i += 1) {
+    if (starts[i].id !== id) continue
+    let end = lines.length
+    for (let j = i + 1; j < starts.length; j += 1) {
+      if (starts[j].indent <= starts[i].indent) {
+        end = starts[j].index
+        break
+      }
+    }
+    return lines.slice(starts[i].index, end).join('\n')
+  }
+  return null
+}
+
+/**
+ * 从 profile 的 cordis.patch.yml（优先）或已安装插件包 patch 读取 audit.dir 配置。
+ * 不启动 dsh 子进程，避免 CLI 命令变慢；用于让插件与 CLI 审计目录保持一致。
+ */
+export function configuredAuditDirFromProfile(options = {}) {
+  const env = options.env || process.env
+  const dshHome = options.dshHome || resolveDshHome(env)
+  const profile = options.profile || DEFAULT_PROFILE
+  const candidates = [
+    path.join(profileDir(dshHome, profile), 'cordis.patch.yml'),
+    path.join(profileDir(dshHome, profile), 'node_modules', 'dsh-hunyi', 'cordis.patch.yml'),
+  ]
+  for (const file of candidates) {
+    if (!existsSync(file)) continue
+    try {
+      const row = findPluginRowText(readFileSync(file, 'utf8'), 'hunyi')
+      const value = row ? parseAuditDirFromRow(row) : null
+      if (value) return value
+    } catch {
+      // 读取失败时继续尝试下一个候选
+    }
+  }
+  return null
+}
+
+/**
+ * CLI 统一审计目录解析：显式 > HUNYI_AUDIT_DIR > 显式 configured > profile 插件 audit.dir > 默认。
+ */
+export function resolveAuditDirForCli(options = {}) {
+  if (options.explicit) return path.resolve(String(options.explicit))
+  const env = options.env || process.env
+  if (env.HUNYI_AUDIT_DIR && String(env.HUNYI_AUDIT_DIR).trim()) {
+    return auditDirFromConfig(options.dshHome || resolveDshHome(env), env.HUNYI_AUDIT_DIR)
+  }
+  const configured = options.configured !== undefined
+    ? options.configured
+    : (configuredAuditDirFromProfile(options) ||
+        (options.profile === undefined || options.profile === DEFAULT_PROFILE
+          ? configuredAuditDirFromProfile({ ...options, profile: 'desktop' })
+          : null))
+  return resolveAuditDir({
+    env,
+    dshHome: options.dshHome,
+    explicit: null,
+    configured,
+  })
 }
 
 export function hubBaseUrl(env = process.env, override) {

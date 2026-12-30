@@ -7,13 +7,9 @@
  * 所有配置变更前备份、预览并确认；通过 API 写入，避免与运行中的思源内核竞争覆盖 conf.json。
  */
 import {
-  chmodSync,
   existsSync,
-  mkdirSync,
   readFileSync,
-  renameSync,
   statSync,
-  writeFileSync,
 } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -29,6 +25,7 @@ import {
 } from './adapters.js'
 import { confirmAction } from './confirm.js'
 import { POINTER_TEXT } from './config.js'
+import { atomicWriteFile, uniqueBackupPath, writePrivateFile } from './fs-util.js'
 import { writeReceipt } from './init.js'
 import { hunyiStateDir, hubUrls, resolveDshHome } from './paths.js'
 
@@ -251,16 +248,22 @@ function planApprovalPolicy(currentPolicy, options = {}) {
   const previousManagedKeys = new Set(Array.isArray(options.previousManagedKeys) ? options.previousManagedKeys : [])
   const newOverrides = options.overrides || {}
 
-  let kept = {}
+  const kept = {}
+  const preservedManual = []
   for (const [key, value] of Object.entries(existingOverrides)) {
     if (previousManagedKeys.has(key)) continue
-    if (serverId && key.startsWith(`mcp/backend/${serverId}/`)) continue
+    // 保留用户手工配置的 MemPalace 审批覆盖；仅更新之前由 hunyi 管理的键。
+    if (serverId && key.startsWith(`mcp/backend/${serverId}/`) && !previousManagedKeys.has(key)) {
+      preservedManual.push(key)
+    }
     kept[key] = value
   }
 
   let changed = false
   const nextOverrides = { ...kept }
   for (const [key, value] of Object.entries(newOverrides)) {
+    // 手工覆盖优先，不被自动生成规则覆盖。
+    if (preservedManual.includes(key)) continue
     const existing = existingOverrides[key]
     if (effectiveApproval(existing) !== value.default) changed = true
     nextOverrides[key] = { ...(existing && typeof existing === 'object' ? existing : {}), default: value.default }
@@ -274,7 +277,13 @@ function planApprovalPolicy(currentPolicy, options = {}) {
     default: typeof current.default === 'string' ? current.default : 'risk',
     overrides: nextOverrides,
   }
-  return { policy: nextPolicy, changed, managedKeys: Object.keys(newOverrides), overrideCount: Object.keys(newOverrides).length }
+  return {
+    policy: nextPolicy,
+    changed,
+    managedKeys: Object.keys(newOverrides).filter((key) => !preservedManual.includes(key)),
+    overrideCount: Object.keys(newOverrides).filter((key) => !preservedManual.includes(key)).length,
+    preservedManual,
+  }
 }
 
 export async function waitForSiyuanCapabilities(client, options = {}) {
@@ -311,8 +320,7 @@ export function readSiyuanState(dshHome) {
 
 function writeSiyuanState(dshHome, state) {
   const file = stateFile(dshHome)
-  mkdirSync(path.dirname(file), { recursive: true })
-  writeFileSync(file, `${JSON.stringify(state, null, 2)}\n`, 'utf8')
+  atomicWriteFile(file, `${JSON.stringify(state, null, 2)}\n`, { mode: 0o600 })
   return file
 }
 
@@ -322,22 +330,13 @@ function timestampForFile(date = new Date()) {
 
 function backupFile(dshHome, target, content, now) {
   const dir = path.join(hunyiStateDir(dshHome), 'backups', 'siyuan')
-  mkdirSync(dir, { recursive: true })
-  const backup = path.join(dir, `${path.basename(target)}.${timestampForFile(now)}.bak`)
-  writeFileSync(backup, content, 'utf8')
+  const backup = uniqueBackupPath(dir, `${path.basename(target)}.${timestampForFile(now)}`, '.bak')
+  writePrivateFile(backup, content)
   return backup
 }
 
 function atomicWrite(file, content, mode) {
-  mkdirSync(path.dirname(file), { recursive: true })
-  const tmp = `${file}.hunyi-tmp-${process.pid}-${Date.now()}`
-  writeFileSync(tmp, content, 'utf8')
-  try {
-    chmodSync(tmp, Number.isInteger(mode) ? mode : 0o644)
-  } catch {
-    // ignore
-  }
-  renameSync(tmp, file)
+  return atomicWriteFile(file, content, { mode })
 }
 
 /**
@@ -558,7 +557,28 @@ export async function runSetupSiyuan(options = {}) {
   const conf = await client.getConf()
   const expectedMcpUrl = options.mcpUrl || hubUrls(env, options.hubUrl).mcpUrl
   const currentServers = Array.isArray(conf?.ai?.mcp?.servers) ? conf.ai.mcp.servers : []
-  const serverPlan = planSiyuanServer(currentServers, expectedMcpUrl, remove)
+  const previousState = readSiyuanState(dshHome)
+  const existingServer = currentServers.find((server) => server?.name === SIYUAN_SERVER_NAME) || null
+  const hadServerBefore = Boolean(existingServer)
+  // 记录 mempalace MCP 是否由 hunyi 添加；--remove 只移除自己添加的服务。
+  // 仅当旧 state 缺少 addedMcpServer 字段时才按 serverId 兼容判断，避免覆盖显式 false。
+  const legacyServerIdMatch = Boolean(
+    previousState &&
+    previousState.addedMcpServer === undefined &&
+    previousState.serverId &&
+    existingServer?.id === previousState.serverId,
+  )
+  const serverOwned = !hadServerBefore ||
+    previousState?.addedMcpServer === true ||
+    legacyServerIdMatch
+  let serverPlan
+  if (remove) {
+    serverPlan = hadServerBefore && !serverOwned
+      ? { servers: currentServers, existing: existingServer, changed: false, action: 'keep-unmanaged' }
+      : planSiyuanServer(currentServers, expectedMcpUrl, true)
+  } else {
+    serverPlan = planSiyuanServer(currentServers, expectedMcpUrl, false)
+  }
 
   const existingAgents = existsSync(paths.agents) ? readFileSync(paths.agents, 'utf8') : ''
   const blockPlan = remove ? removeManagedBlock(existingAgents) : applyManagedBlock(existingAgents, pointerText)
@@ -575,7 +595,6 @@ export async function runSetupSiyuan(options = {}) {
     })
   }
 
-  const previousState = readSiyuanState(dshHome)
   let currentCapabilities = Array.isArray(options.capabilities) ? options.capabilities : []
   if (currentCapabilities.length === 0 && serverPlan.existing?.enabled) {
     try {
@@ -624,10 +643,14 @@ export async function runSetupSiyuan(options = {}) {
     stdout.write('托管块：已是最新，无需修改。\n')
   }
 
-  if (serverPlan.changed) {
+  if (serverPlan.action === 'keep-unmanaged') {
+    stdout.write('MemPalace MCP：检测到用户自建的 mempalace 服务（非 hunyi 添加），--remove 将保留它。\n')
+  } else if (serverPlan.changed) {
     stdout.write(
       `MemPalace MCP：${remove ? '移除' : serverPlan.action === 'append' ? '新增' : '更新'} ai.mcp.servers → http ${expectedMcpUrl}（enabled，trustToolAnnotations=true）\n`,
     )
+  } else if (remove && !hadServerBefore) {
+    stdout.write('MemPalace MCP：不存在，无需移除。\n')
   } else {
     stdout.write(`MemPalace MCP：已配置（${expectedMcpUrl}），无需修改。\n`)
   }
@@ -652,13 +675,20 @@ export async function runSetupSiyuan(options = {}) {
 
   if (dryRun) {
     stdout.write('\n[dry-run] 未修改任何配置。\n')
+    const parts = []
+    if (blockPlan.changed) parts.push(remove ? 'block-remove' : blockPlan.action)
+    if (serverPlan.changed) parts.push(remove ? 'mcp-remove' : serverPlan.action === 'append' ? 'mcp-add' : 'mcp-update')
+    if (approvalPlan.pending || approvalPlan.changed) parts.push(remove ? 'gate-remove' : 'gate')
+    if (remove && serverPlan.action === 'keep-unmanaged') parts.push('keep-unmanaged-mcp')
+    const action = remove ? (parts.length > 0 ? `remove:${parts.join('+')}` : 'unchanged') : (parts.length > 0 ? parts.join('+') : 'unchanged')
     return {
       ok: true,
       code: 0,
       dryRun: true,
       changed: false,
+      wouldChange: changed,
       target: paths.agents,
-      action: blockPlan.action,
+      action,
     }
   }
 
@@ -674,6 +704,17 @@ export async function runSetupSiyuan(options = {}) {
     }
   }
 
+  const currentAgentsText = existsSync(paths.agents) ? readFileSync(paths.agents, 'utf8') : ''
+  if (currentAgentsText !== existingAgents) {
+    throw new AdapterError(`${paths.agents} 在确认期间被其他进程修改，已中止写入；请重新运行 hunyi setup siyuan`)
+  }
+  // 确认期间若 ai.mcp.servers 被并发修改，旧快照整表 patch 会丢失其他 MCP 配置；重新读取原始表比对。
+  const latestConf = await client.getConf()
+  const latestServers = Array.isArray(latestConf?.ai?.mcp?.servers) ? latestConf.ai.mcp.servers : []
+  if (JSON.stringify(latestServers) !== JSON.stringify(currentServers)) {
+    throw new AdapterError('思源 ai.mcp.servers 在确认期间被其他进程修改，已中止写入；请重新运行 hunyi setup siyuan')
+  }
+
   const backups = []
   const actions = []
   if (paths.conf && existsSync(paths.conf)) {
@@ -683,94 +724,138 @@ export async function runSetupSiyuan(options = {}) {
     backups.push(backupFile(dshHome, paths.agents, existingAgents, now))
   }
 
-  // 1. MCP server
-  if (serverPlan.changed) {
-    await client.patch({ ai: { mcp: { servers: serverPlan.servers } } })
-    actions.push({ id: 'siyuan-mcp', action: serverPlan.action, url: expectedMcpUrl })
-  }
-
-  const confAfterMcp = await client.getConf()
-  const currentServer = (confAfterMcp?.ai?.mcp?.servers || []).find((server) => server?.name === SIYUAN_SERVER_NAME) || null
-  const serverId = currentServer?.id || null
-
-  // 2. 写门禁：需要 MCP 已连接并有 capabilities
+  let serverId = null
   let finalManagedKeys = []
+  let expectedApprovals = {}
   let finalApprovalChanged = false
-  if (remove) {
-    const freshPolicy = confAfterMcp?.ai?.agent?.approvalPolicy || currentPolicy
-    const removedPolicy = planApprovalPolicy(freshPolicy, {
-      serverId: previousState?.serverId || serverId || serverIdForPlan,
-      previousManagedKeys: previousState?.managedOverrideKeys || [],
-      overrides: {},
-    })
-    if (removedPolicy.changed) {
-      await client.patch({ ai: { agent: { approvalPolicy: removedPolicy.policy } } })
-      finalApprovalChanged = true
-      actions.push({ id: 'siyuan-gate', action: 'remove' })
+  const previousManagedKeys = Array.isArray(previousState?.managedOverrideKeys)
+    ? previousState.managedOverrideKeys
+    : []
+  try {
+    // 1. MCP server
+    if (serverPlan.changed) {
+      await client.patch({ ai: { mcp: { servers: serverPlan.servers } } })
+      actions.push({ id: 'siyuan-mcp', action: serverPlan.action, url: expectedMcpUrl })
     }
-  } else {
-    const capabilities = await waitForSiyuanCapabilities(client, {
-      serverId,
-      timeoutMs: options.capabilityWaitMs ?? 20000,
-      intervalMs: options.capabilityPollMs ?? 500,
-    })
-    if (capabilities.length === 0) {
-      throw new AdapterError(
-        'MemPalace MCP 已登记，但思源尚未发现 MCP 工具；请检查思源设置 → AI → MCP 的连接状态后重新运行 hunyi setup siyuan',
+
+    const confAfterMcp = await client.getConf()
+    const currentServer = (confAfterMcp?.ai?.mcp?.servers || []).find((server) => server?.name === SIYUAN_SERVER_NAME) || null
+    serverId = currentServer?.id || null
+
+    // 2. 写门禁：需要 MCP 已连接并有 capabilities
+    if (remove) {
+      const freshPolicy = confAfterMcp?.ai?.agent?.approvalPolicy || currentPolicy
+      const removedPolicy = planApprovalPolicy(freshPolicy, {
+        serverId: previousState?.serverId || serverId || serverIdForPlan,
+        previousManagedKeys: previousState?.managedOverrideKeys || [],
+        overrides: {},
+      })
+      if (removedPolicy.changed) {
+        await client.patch({ ai: { agent: { approvalPolicy: removedPolicy.policy } } })
+        finalApprovalChanged = true
+        actions.push({ id: 'siyuan-gate', action: 'remove' })
+      }
+    } else {
+      const capabilities = await waitForSiyuanCapabilities(client, {
+        serverId,
+        timeoutMs: options.capabilityWaitMs ?? 20000,
+        intervalMs: options.capabilityPollMs ?? 500,
+      })
+      if (capabilities.length === 0) {
+        throw new AdapterError(
+          'MemPalace MCP 已登记，但思源尚未发现 MCP 工具；请检查思源设置 → AI → MCP 的连接状态后重新运行 hunyi setup siyuan',
+        )
+      }
+      const newOverrides = buildSiyuanGateOverrides(capabilities, serverId, readOnlyTools)
+      const freshPolicy = confAfterMcp?.ai?.agent?.approvalPolicy || currentPolicy
+      const gatePlan = planApprovalPolicy(freshPolicy, {
+        serverId,
+        previousManagedKeys: previousState?.managedOverrideKeys || [],
+        overrides: newOverrides,
+      })
+      if (gatePlan.changed) {
+        await client.patch({ ai: { agent: { approvalPolicy: gatePlan.policy } } })
+        finalApprovalChanged = true
+        actions.push({ id: 'siyuan-gate', action: 'update', overrideCount: gatePlan.overrideCount })
+      }
+      finalManagedKeys = gatePlan.managedKeys
+      expectedApprovals = Object.fromEntries(
+        finalManagedKeys
+          .filter((key) => Object.prototype.hasOwnProperty.call(newOverrides, key))
+          .map((key) => [key, newOverrides[key].default]),
       )
     }
-    const newOverrides = buildSiyuanGateOverrides(capabilities, serverId, readOnlyTools)
-    const freshPolicy = confAfterMcp?.ai?.agent?.approvalPolicy || currentPolicy
-    const gatePlan = planApprovalPolicy(freshPolicy, {
-      serverId,
-      previousManagedKeys: previousState?.managedOverrideKeys || [],
-      overrides: newOverrides,
-    })
-    if (gatePlan.changed) {
-      await client.patch({ ai: { agent: { approvalPolicy: gatePlan.policy } } })
-      finalApprovalChanged = true
-      actions.push({ id: 'siyuan-gate', action: 'update', overrideCount: gatePlan.overrideCount })
+
+    // 3. AGENTS.md 托管块（文件原子写）
+    if (blockPlan.changed) {
+      const mode = existsSync(paths.agents) ? statSync(paths.agents).mode : undefined
+      atomicWrite(paths.agents, blockPlan.content, mode)
+      actions.push({ id: 'siyuan-pointer', action: blockPlan.action })
     }
-    finalManagedKeys = gatePlan.managedKeys
-  }
 
-  // 3. AGENTS.md 托管块（文件原子写）
-  if (blockPlan.changed) {
-    const mode = existsSync(paths.agents) ? statSync(paths.agents).mode : undefined
-    atomicWrite(paths.agents, blockPlan.content, mode)
-    actions.push({ id: 'siyuan-pointer', action: blockPlan.action })
-  }
-
-  // 4. 读回校验
-  const verifyConf = await client.getConf()
-  const verifyServers = Array.isArray(verifyConf?.ai?.mcp?.servers) ? verifyConf.ai.mcp.servers : []
-  const verifyServer = verifyServers.find((server) => server?.name === SIYUAN_SERVER_NAME) || null
-  if (remove) {
-    if (verifyServer) throw new AdapterError('移除后读回校验失败：思源 ai.mcp.servers 仍包含 mempalace')
-  } else {
-    if (
-      !verifyServer ||
-      verifyServer.enabled !== true ||
-      verifyServer.type !== 'http' ||
-      verifyServer.url.replace(/\/+$/, '') !== expectedMcpUrl.replace(/\/+$/, '')
+    // 4. 读回校验
+    const verifyConf = await client.getConf()
+    const verifyServers = Array.isArray(verifyConf?.ai?.mcp?.servers) ? verifyConf.ai.mcp.servers : []
+    const verifyServer = verifyServers.find((server) => server?.name === SIYUAN_SERVER_NAME) || null
+    if (remove) {
+      if (serverPlan.action === 'remove' && verifyServer) {
+        throw new AdapterError('移除后读回校验失败：思源 ai.mcp.servers 仍包含 mempalace')
+      }
+      const verifyOverrides = verifyConf?.ai?.agent?.approvalPolicy?.overrides || {}
+      const stillManaged = previousManagedKeys.filter((key) => Object.prototype.hasOwnProperty.call(verifyOverrides, key))
+      if (stillManaged.length > 0) {
+        throw new AdapterError(`移除后读回校验失败：仍有 ${stillManaged.length} 条 hunyi 管理的 approvalPolicy 覆盖`)
+      }
+    } else {
+      if (
+        !verifyServer ||
+        verifyServer.enabled !== true ||
+        verifyServer.type !== 'http' ||
+        verifyServer.url.replace(/\/+$/, '') !== expectedMcpUrl.replace(/\/+$/, '')
+      ) {
+        throw new AdapterError('写入后读回校验失败：思源 MCP 配置不一致')
+      }
+      const verifyOverrides = verifyConf?.ai?.agent?.approvalPolicy?.overrides || {}
+      const missing = finalManagedKeys.filter((key) => !Object.prototype.hasOwnProperty.call(verifyOverrides, key))
+      if (missing.length > 0) {
+        throw new AdapterError(`写入后读回校验失败：缺少 ${missing.length} 条 approvalPolicy 覆盖`)
+      }
+      const mismatched = Object.entries(expectedApprovals)
+        .filter(([key, expected]) => effectiveApproval(verifyOverrides[key]) !== expected)
+      if (mismatched.length > 0) {
+        throw new AdapterError(`写入后读回校验失败：${mismatched.length} 条 approvalPolicy 值与预期不一致`)
+      }
+    }
+    const readbackAgents = existsSync(paths.agents) ? readFileSync(paths.agents, 'utf8') : ''
+    const checkedBlock = inspectManagedBlock(readbackAgents)
+    if (remove) {
+      if (checkedBlock.status !== 'absent') throw new AdapterError('移除后读回校验失败：思源 AGENTS.md 托管块仍存在')
+    } else if (
+      checkedBlock.status !== 'valid' ||
+      normalizeBlockText(checkedBlock.text) !== normalizeBlockText(renderManagedBlock(pointerText))
     ) {
-      throw new AdapterError('写入后读回校验失败：思源 MCP 配置不一致')
+      throw new AdapterError('写入后读回校验失败：思源 AGENTS.md 托管块内容不一致')
     }
-    const verifyOverrides = verifyConf?.ai?.agent?.approvalPolicy?.overrides || {}
-    const missing = finalManagedKeys.filter((key) => !(key in verifyOverrides))
-    if (missing.length > 0) {
-      throw new AdapterError(`写入后读回校验失败：缺少 ${missing.length} 条 approvalPolicy 覆盖`)
-    }
-  }
-  const readbackAgents = existsSync(paths.agents) ? readFileSync(paths.agents, 'utf8') : ''
-  const checkedBlock = inspectManagedBlock(readbackAgents)
-  if (remove) {
-    if (checkedBlock.status !== 'absent') throw new AdapterError('移除后读回校验失败：思源 AGENTS.md 托管块仍存在')
-  } else if (
-    checkedBlock.status !== 'valid' ||
-    normalizeBlockText(checkedBlock.text) !== normalizeBlockText(renderManagedBlock(pointerText))
-  ) {
-    throw new AdapterError('写入后读回校验失败：思源 AGENTS.md 托管块内容不一致')
+  } catch (error) {
+    const failedReceipt = writeReceipt(
+      dshHome,
+      'siyuan-setup-failed',
+      {
+        kind: 'siyuan-setup',
+        status: 'failed',
+        action: remove ? 'remove' : 'apply',
+        target: paths.agents,
+        workspace: paths.workspace,
+        error: error?.message || String(error),
+        actions,
+        backups,
+      },
+      { now },
+    )
+    const detail = actions.length > 0 || backups.length > 0
+      ? `；已完成步骤：${actions.map((item) => item.id).join('、') || '无'}；备份：${backups.join('、') || '无'}；失败回执：${failedReceipt || '写入失败'}`
+      : ''
+    throw new AdapterError(`${error?.message || String(error)}${detail}`)
   }
 
   writeSiyuanState(dshHome, {
@@ -779,6 +864,7 @@ export async function runSetupSiyuan(options = {}) {
     conf: paths.conf,
     serverName: SIYUAN_SERVER_NAME,
     serverId: remove ? null : serverId,
+    addedMcpServer: remove ? false : Boolean(previousState?.addedMcpServer || !hadServerBefore),
     managedOverrideKeys: remove ? [] : finalManagedKeys,
     updatedAt: now.toISOString(),
   })

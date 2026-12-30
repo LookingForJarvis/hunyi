@@ -35,6 +35,7 @@ import {
   resolveDshHome,
 } from './paths.js'
 import { loadSeeds } from './seeds.js'
+import { formatWriterInspection, inspectMemPalaceWriters } from './writers.js'
 
 export const MEMPALACE_SPEC = 'mempalace>=3.12.0,<3.13'
 export const HUB_LAUNCHD_LABEL = 'com.hunyi.mempalace-hub'
@@ -347,6 +348,10 @@ export async function preflightInstall(options = {}) {
   }
   if (!health.ok && !mempalaceCli && !uvCli && !brewCli) {
     errors.push('未找到 MemPalace，也没有可用的 uv 或 Homebrew 来自动安装（请先安装 uv 后重试）')
+  }
+  const writers = options.writerInspection || inspectMemPalaceWriters({ env })
+  if (writers.available !== false && (writers.hubCount > 1 || writers.stdioCount > 0)) {
+    errors.push(`检测到多个 MemPalace 写者：${formatWriterInspection(writers)}；请只保留一个本机 HTTP hub`)
   }
 
   let seedPlan = null
@@ -670,6 +675,8 @@ export async function runInstall(options = {}) {
     dshHome: plan.dshHome,
     yes: true,
     stdout,
+    ...(options.input ? { input: options.input } : {}),
+    ...(options.output ? { output: options.output } : {}),
     label: 'install-seed',
     receiptExtra: { profile: plan.profile, hubUrl: plan.hub.base },
     onProgress: options.onProgress || ((message) => stdout.write(`${message}\n`)),

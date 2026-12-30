@@ -37,6 +37,11 @@ test('help 与 version 可用', () => {
   assert.match(examples.stdout, /周回顾/)
   assert.match(examples.stdout, /upgrade apply/)
   assert.match(examples.stdout, /dashboard/)
+  assert.match(examples.stdout, /doctor --profile desktop --apply --dry-run/)
+  assert.match(examples.stdout, /tools check/)
+  assert.match(examples.stdout, /projects check/)
+  assert.match(examples.stdout, /principles check --checkpoint 周回顾/)
+  assert.match(examples.stdout, /--allow-shrink/)
 
   const probe = spawnSync(process.execPath, [bin, 'doctor', '--probe'], { encoding: 'utf8' })
   assert.equal(probe.status, 0)
@@ -51,4 +56,23 @@ test('未知命令返回 2 且给出提示', () => {
   const result = spawnSync(process.execPath, [bin, 'unknown-command'], { encoding: 'utf8' })
   assert.equal(result.status, 2)
   assert.match(result.stderr, /未知命令/)
+})
+
+test('参数错误退出码为 2（checkpoint / category / status / days / setup）', () => {
+  const cases = [
+    [['principles', 'check'], /需要 --checkpoint/],
+    [['principles', 'check', '--checkpoint', '给建议'], /只支持 新建项目/],
+    [['principles', 'list', '--checkpoint', '乱写'], /只支持 新建项目/],
+    [['tools', 'list', '--category', '乱写'], /未知工具类别/],
+    [['tools', 'list', '--status', '乱写'], /未知工具状态/],
+    [['projects', 'list', '--status', '乱写'], /未知项目状态/],
+    [['review', '--days', '0'], /--days/],
+    [['schedule', 'install', '--hour', '24'], /--hour/],
+    [['setup'], /需要指定适配器/],
+  ]
+  for (const [args, pattern] of cases) {
+    const result = spawnSync(process.execPath, [bin, ...args], { encoding: 'utf8' })
+    assert.equal(result.status, 2, `${args.join(' ')} => ${result.stdout}${result.stderr}`)
+    assert.match(result.stderr, pattern)
+  }
 })

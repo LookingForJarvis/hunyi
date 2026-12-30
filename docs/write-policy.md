@@ -31,7 +31,9 @@
 补充规则：
 
 - 门禁覆盖整个 MemPalace，不只 `hunyi/*`；任何非只读的 MemPalace 工具调用都按语义/破坏性写入对待。
-- 不自动修改 `AGENTS.md`、思源内容、MemPalace 语义数据；`setup` / `init` / `doctor apply` 也只在确认后执行，并附回滚清单。
+- 不自动修改 `AGENTS.md`、思源内容、MemPalace 语义数据；`setup` / `init` / `doctor apply` / `sync siyuan` 也只在确认后执行，并附备份/回滚清单与回执。工具管理的例外：`sync siyuan --only tools` 经确认后把 `hunyi/tools` 回写为思源固定目录 `/概念笔记(N)/工具` 的受管工具文档与根文档《工具》总览（内容哈希、备份、读回）；其余思源笔记仍只读。
+- 识别来源结果为空或数量骤降时，默认拒绝自动移除受管条目；只有用户显式确认（`--allow-shrink` 或逐项确认）才允许。
+- 偏离提醒只在三个固定复查点触发（新建项目、项目更新、周回顾），每次最多一次；给建议只在用户询问范围内引用原则，不主动打断；待校准的偏离信号仅供参考。
 - 未知或新出现的写入工具默认要求确认；无法确认时拒绝，不猜测。
 
 ## dsh 写门禁要点
@@ -39,7 +41,7 @@
 - 监听 `tools/pre-execute` waterfall，匹配 `mcp__mempalace__*`。
 - 只读白名单从 hub 实际工具清单生成，不手写死名单；`load_tools` 视为只读。
 - 白名单之外的调用返回 `{ kind: 'ask', reason }`，并说明工具名与写入对象。
-- 未识别的新工具默认 `ask`；没有审批服务时走 `deny`；需要不可绕过的同步拒绝时使用 `ctx.tools.guard()`。
+- 未识别的新工具默认 `ask`；没有审批服务时应拒绝（`createGate` 支持 `approvalAvailable: false` 时直接 `deny`；dsh 桌面端由宿主审批通道把 `ask` 转为拒绝，真实拒绝路径待人工验收）；需要不可绕过的同步拒绝时使用 `ctx.tools.guard()`。
 - 同一批写入尽量合并为一次确认，减少弹窗；不因 `ask` 自动重试或跳过确认。
 - 白名单加载失败时写操作 fail-closed，只读操作不受影响。
 
@@ -48,22 +50,24 @@
 - 默认路径：`$DSH_HOME/hunyi/logs/YYYY-MM.jsonl`，按月文件追加，不自动删除旧文件。
 - 只记元数据：时间、agent、session、工具名、读写类别、门禁决定、结果、耗时、目标 key；不记参数正文、对话内容、个人信息。
 - 通过 `tools/result` 做不可变的最终观察，记录成功/失败/被拒。
-- 日志写失败要显式报错并进入 `doctor` 告警，不静默吞掉。
+- 日志写失败要显式报错并进入 `doctor` 告警，不静默吞掉：写入 `$DSH_HOME/hunyi/state/audit-error.json` marker，下一次成功写入自动清除；`doctor` 检查 marker、当月文件可写性与最后一条是否含非元数据字段。
+- 本地审计目录解析优先级：显式 `--audit-dir` > 环境变量 `HUNYI_AUDIT_DIR` > 插件配置 `audit.dir` > 默认 `$DSH_HOME/hunyi/logs`；`review` / `upgrade` / `audit import` / `doctor` 共用同一解析逻辑。
 - 周回顾时从本地 JSONL 提炼摘要，生成 `hunyi/log` 候选条目；经确认后批量写入 MemPalace。原始 JSONL 保留在本机，供回溯。
 
 示例元数据行（不含参数正文）：
 
 ~~~json
 {
-  "ts": "2026-01-01T00:00:00Z",
+  "ts": "2026-01-01T00:00:00.000Z",
   "agent": "dsh",
   "session": "session-id",
-  "tool": "mcp__mempalace__example_tool",
+  "tool": "mcp__mempalace__mempalace_update_drawer",
   "kind": "write",
-  "decision": "ask",
-  "result": "confirmed",
-  "target": "hunyi/projects",
-  "duration_ms": 120
+  "gate": "ask",
+  "policy": "write",
+  "result": "ok",
+  "durationMs": 120,
+  "target": "key:hunyi/projects"
 }
 ~~~
 

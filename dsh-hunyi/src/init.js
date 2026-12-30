@@ -8,6 +8,7 @@ import { confirmAction } from './confirm.js'
 import { checkHubHealth, createHubClient, toolResultText } from './hub.js'
 import { hunyiStateDir, hubUrls, resolveDshHome } from './paths.js'
 import { loadSeeds, resolveDrawerKey } from './seeds.js'
+import { formatWriterInspection, inspectMemPalaceWriters } from './writers.js'
 
 export class InitError extends Error {
   constructor(message, options = {}) {
@@ -178,11 +179,11 @@ export function writeReceipt(dshHome, name, data, options = {}) {
   const stamp = now.toISOString().replace(/[:.]/g, '-')
   const file = path.join(dir, `${name}-${stamp}.json`)
   try {
-    mkdirSync(dir, { recursive: true })
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
     writeFileSync(
       file,
       `${JSON.stringify({ ...data, createdAt: now.toISOString() }, null, 2)}\n`,
-      'utf8',
+      { encoding: 'utf8', mode: 0o600 },
     )
     return file
   } catch {
@@ -284,7 +285,14 @@ export async function runInit(options = {}) {
     fetchImpl,
   })
 
+  const writers = options.writerInspection || inspectMemPalaceWriters({ env })
   stdout.write(`MemPalace hub 就绪：${base}\n`)
+  stdout.write(`单写者检查：${formatWriterInspection(writers)}\n`)
+  if (writers.available !== false && (writers.hubCount > 1 || writers.stdioCount > 0)) {
+    throw new InitError(
+      `检测到多个 MemPalace 写者（hub ${writers.hubCount} 个，stdio ${writers.stdioCount} 个）；请只保留一个本机 HTTP hub，关闭额外写者后重试`,
+    )
+  }
   const stage = await runSeedStage({
     client,
     dshHome,
@@ -292,6 +300,8 @@ export async function runInit(options = {}) {
     dryRun: options.dryRun,
     confirm: options.confirm,
     stdout,
+    ...(options.input ? { input: options.input } : {}),
+    ...(options.output ? { output: options.output } : {}),
     label: 'init',
     receiptExtra: { hubUrl: base },
     onProgress: options.onProgress || ((message) => stdout.write(`${message}\n`)),

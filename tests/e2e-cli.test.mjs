@@ -341,6 +341,10 @@ if [ "$1" = "--profile" ] && [ "$3" = "--dump-config" ]; then cat "$DUMP_CONFIG_
 exit 1
 `)
   chmodSync(fakeDsh, 0o755)
+  // 防止测试受开发机上真实 MemPalace 进程影响：单写者检查看到固定的一个 hub 进程
+  const fakePs = path.join(fakeBin, 'ps')
+  writeFileSync(fakePs, '#!/bin/sh\nprintf "  123 /usr/local/bin/mempalace serve --host 127.0.0.1 --port 8765\\n"\n')
+  chmodSync(fakePs, 0o755)
   writeFileSync(path.join(profileDir, 'package.json'), JSON.stringify({
     name: 'dsh-profile-desktop',
     private: true,

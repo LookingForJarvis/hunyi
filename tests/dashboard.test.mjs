@@ -4,12 +4,14 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import {
+  SUMMARY_STALE_MS,
   buildSnapshot,
   loadSummaryFile,
   normalizeSummary,
   parseEntries,
   renderDashboard,
   runDashboard,
+  summaryStaleness,
 } from '../dsh-hunyi/src/dashboard.js'
 import { sink } from './helpers/mock-hub.mjs'
 
@@ -85,6 +87,7 @@ test('normalizeSummary 校验字段与耗时', () => {
   assert.equal(summary.summary, '总结')
   assert.deepEqual(summary.highlights, ['a'])
   assert.throws(() => normalizeSummary({ summaryDurationMs: -1 }), /summaryDurationMs/)
+  assert.throws(() => normalizeSummary({ summaryDurationMs: 3600001 }), /超过 1 小时/)
   assert.throws(() => normalizeSummary({ highlights: [1] }), /highlights/)
 })
 
@@ -216,4 +219,75 @@ test('runDashboard 生成 HTML、结构化快照并支持 summary 文件', async
   assert.match(degraded.summaryWarning, /默认看板总结无法读取/)
   assert.match(warnOut.text, /警告/)
   assert.match(readFileSync(output, 'utf8'), /浑仪看板/)
+})
+
+test('runDashboard --dry-run 不写看板与快照文件', async () => {
+  const fx = makeFixture()
+  const output = path.join(fx.root, 'dry.html')
+  const snapshot = path.join(fx.root, 'dry-snapshot.json')
+  const out = sink()
+  const result = await runDashboard({
+    env: fx.env,
+    dshHome: fx.dshHome,
+    fetchImpl: fx.fetchImpl,
+    stdout: out,
+    output,
+    snapshot,
+    dryRun: true,
+    now: new Date('2026-12-31T12:00:00.000Z'),
+  })
+  assert.equal(result.dryRun, true)
+  assert.equal(result.changed, false)
+  assert.equal(existsSync(output), false)
+  assert.equal(existsSync(snapshot), false)
+  assert.match(out.text, /\[dry-run\]/)
+  assert.match(out.text, /未写入/)
+})
+
+test('看板总结过期提示：超过 7 天标过期，缺 generatedAt 时警告但不阻断', async () => {
+  const fx = makeFixture()
+  const now = new Date('2026-12-31T12:00:00.000Z')
+  const fresh = summaryStaleness({ generatedAt: '2026-12-30T12:00:00.000Z' }, now)
+  assert.equal(fresh.staleDays, 0)
+  const stale = summaryStaleness({ generatedAt: '2026-12-01T12:00:00.000Z' }, now)
+  assert.equal(stale.staleDays, 30)
+  assert.ok(SUMMARY_STALE_MS > 0)
+  assert.equal(summaryStaleness({}, now).missingGeneratedAt, true)
+  assert.equal(summaryStaleness({ generatedAt: 'not-a-date' }, now).invalidGeneratedAt, true)
+
+  const output = path.join(fx.root, 'stale.html')
+  const staleFile = path.join(fx.root, 'stale-summary.json')
+  writeFileSync(staleFile, JSON.stringify({
+    summaryDurationMs: 50,
+    summary: '旧总结',
+    generatedAt: '2026-12-01T12:00:00.000Z',
+  }))
+  const staleOut = sink()
+  const result = await runDashboard({
+    env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, stdout: staleOut, output, summaryFile: staleFile, now,
+  })
+  assert.equal(result.summaryStale.staleDays, 30)
+  assert.match(result.summaryWarning, /已过期 30 天/)
+  assert.match(staleOut.text, /警告/)
+  const html = readFileSync(output, 'utf8')
+  assert.match(html, /总结已过期 30 天/)
+  assert.match(html, /旧总结/)
+
+  const noDateFile = path.join(fx.root, 'nodate-summary.json')
+  writeFileSync(noDateFile, JSON.stringify({ summaryDurationMs: 10, summary: '无日期' }))
+  const noDate = await runDashboard({
+    env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, stdout: sink(), output, summaryFile: noDateFile, now,
+  })
+  assert.match(noDate.summaryWarning, /缺少 generatedAt/)
+  assert.match(readFileSync(output, 'utf8'), /总结未标注 generatedAt/)
+
+  const badDateFile = path.join(fx.root, 'baddate-summary.json')
+  writeFileSync(badDateFile, JSON.stringify({ summaryDurationMs: 10, summary: '坏日期', generatedAt: 'not-a-date' }))
+  const badDateOut = sink()
+  const badDate = await runDashboard({
+    env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, stdout: badDateOut, output, summaryFile: badDateFile, now,
+  })
+  assert.match(badDate.summaryWarning, /generatedAt 无法解析/)
+  assert.match(badDateOut.text, /警告/)
+  assert.match(readFileSync(output, 'utf8'), /generatedAt 无法解析/)
 })

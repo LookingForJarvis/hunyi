@@ -236,6 +236,7 @@ test('全新机器（无 MemPalace、hub 离线）的安装计划覆盖自动安
     mempalaceCli: null,
     uvCli: '/usr/bin/true',
     brewCli: null,
+    writerInspection: { available: true, hubCount: 1, stdioCount: 0, ok: true },
   })
   assert.equal(plan.needsMempalaceInstall, true)
   assert.equal(plan.needsHubStart, true)
@@ -284,8 +285,28 @@ test('缺少 uv 和 Homebrew 时前置检查失败并给出提示', async () => 
     mempalaceCli: null,
     uvCli: null,
     brewCli: null,
+    writerInspection: { available: true, hubCount: 1, stdioCount: 0, ok: true },
   })
   assert.ok(plan.errors.some((message) => /MemPalace/.test(message) && /uv|Homebrew/.test(message)))
+})
+
+test('preflightInstall 检测到多个写者时写入前置错误', async () => {
+  const { env, dshHome } = makeEnv()
+  const plan = await preflightInstall({
+    env,
+    dshHome,
+    packageDir: PACKAGE_DIR,
+    profile: 'desktop',
+    hubUrl: 'http://127.0.0.1:8765',
+    fetchImpl: createMockHub({ healthy: false }).fetchImpl,
+    dshCli: '/usr/bin/true',
+    dshVersion: '0.4.0-rc.2',
+    mempalaceCli: '/usr/bin/true',
+    uvCli: '/usr/bin/true',
+    brewCli: null,
+    writerInspection: { available: true, hubCount: 0, stdioCount: 1, ok: false },
+  })
+  assert.ok(plan.errors.some((message) => /检测到多个 MemPalace 写者/.test(message)))
 })
 
 test('LaunchAgent plist 生成包含单写者 serve、日志与转义', () => {

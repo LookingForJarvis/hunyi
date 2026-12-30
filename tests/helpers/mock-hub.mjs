@@ -33,6 +33,7 @@ export function createMockHub(options = {}) {
       drawer_id: item.drawerId || `drawer_seed_${nextId++}`,
       wing: item.wing || 'wing_hunyi',
       room: item.room || 'technical',
+      content: String(item.content || ''),
       content_preview: String(item.content || '').slice(0, 200),
       metadata: {
         wing: item.wing || 'wing_hunyi',
@@ -90,6 +91,43 @@ export function createMockHub(options = {}) {
           },
         })
       }
+      if (name === 'mempalace_get_drawer') {
+        const drawer = drawers.find((item) => item.drawer_id === args.drawer_id)
+        if (!drawer) {
+          return makeResponse({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: { isError: true, content: [{ type: 'text', text: 'not found' }] },
+          })
+        }
+        return makeResponse({
+          jsonrpc: '2.0',
+          id: message.id,
+          result: {
+            content: [{
+              type: 'text',
+              text: JSON.stringify({ drawer_id: drawer.drawer_id, content: drawer.content ?? drawer.content_preview, metadata: drawer.metadata }),
+            }],
+          },
+        })
+      }
+      if (name === 'mempalace_update_drawer') {
+        const drawer = drawers.find((item) => item.drawer_id === args.drawer_id)
+        if (!drawer) {
+          return makeResponse({
+            jsonrpc: '2.0',
+            id: message.id,
+            result: { isError: true, content: [{ type: 'text', text: 'not found' }] },
+          })
+        }
+        drawer.content = String(args.content ?? '')
+        drawer.content_preview = drawer.content.slice(0, 200)
+        return makeResponse({
+          jsonrpc: '2.0',
+          id: message.id,
+          result: { content: [{ type: 'text', text: JSON.stringify({ success: true, drawer_id: drawer.drawer_id }) }] },
+        })
+      }
       if (name === 'mempalace_add_drawer') {
         calls.add.push(args)
         const existing = drawers.find((drawer) => drawer.metadata?.source_file === args.source_file)
@@ -109,7 +147,8 @@ export function createMockHub(options = {}) {
           drawer_id: `drawer_added_${nextId++}`,
           wing: args.wing,
           room: args.room,
-          content_preview: String(args.content).slice(0, 200),
+          content: String(args.content ?? ''),
+          content_preview: String(args.content || '').slice(0, 200),
           metadata: {
             wing: args.wing,
             room: args.room,

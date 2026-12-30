@@ -47,7 +47,7 @@ test('applyHunyiPlugin 注入 4 行入口指针并注册门禁/审计', async ()
   const { ctx, sections, handlers, logs } = createMockContext()
   const hub = { async listTools() { return TOOLS } }
 
-  const service = applyHunyiPlugin(ctx, {}, { dshHome: temp, hub })
+  const service = applyHunyiPlugin(ctx, {}, { dshHome: temp, hub, env: {} })
   assert.ok(service)
   assert.equal(sections.length, 1)
   assert.equal(sections[0].name, 'hunyi:pointer')
@@ -109,7 +109,7 @@ test('hub 离线时插件仍加载，白名单 fail-closed 且不写缓存', asy
       throw new Error('hub offline')
     },
   }
-  const service = applyHunyiPlugin(ctx, {}, { dshHome: temp, hub })
+  const service = applyHunyiPlugin(ctx, {}, { dshHome: temp, hub, env: {} })
   assert.ok(service)
   assert.equal(sections.length, 1)
   await wait()
@@ -135,7 +135,7 @@ test('关闭可见配置后不注入指针，但仍可单独启用审计', async
   applyHunyiPlugin(
     ctx,
     { pointer: { enabled: false }, gate: { enabled: false }, audit: { enabled: true } },
-    { dshHome: temp, hub: { async listTools() { return TOOLS } }, whitelist },
+    { dshHome: temp, hub: { async listTools() { return TOOLS } }, whitelist, env: {} },
   )
   assert.equal(sections.length, 0)
   assert.ok(handlers.has('tools/pre-execute'))

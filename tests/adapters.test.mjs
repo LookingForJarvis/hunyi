@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -324,6 +324,131 @@ test('planOpenCodeCommand 管理 /hunyi 斜杠命令并保护非托管文件', (
   assert.equal(skip.changed, false)
   assert.equal(skip.action, 'skip-unmanaged')
   assert.match(skip.warning, /保留非托管/)
+})
+
+test('inspectOpenCodeGate 检测受管规则之前的冲突 mempalace 规则', () => {
+  const { env, dshHome, paths } = makeEnv()
+  const expected = buildOpenCodeGateRules(READ_ONLY)
+  writeOpencodeConfig(paths, JSON.stringify({
+    mcp: { servers: { mempalace: { type: 'remote', url: 'http://127.0.0.1:8765/mcp' } } },
+    permissions: [{ action: 'mempalace_*', resource: '*', effect: 'allow' }, ...expected],
+  }, null, 2))
+  const result = inspectOpenCodeGate({ env, paths, dshHome, readOnlyTools: READ_ONLY })
+  assert.equal(result.status, 'conflict')
+  assert.equal(result.check.status, 'warn')
+  assert.match(result.check.message, /冲突/)
+})
+
+test('setup 拒绝 TOCTOU：确认期间目标文件被修改则中止写入', async () => {
+  const { env, dshHome, paths } = makeEnv()
+  mkdirSync(paths.dir, { recursive: true })
+  const originalAgents = '# rules\n'
+  writeFileSync(paths.agents, originalAgents)
+  writeFileSync(paths.configJson, JSON.stringify({ mcp: { servers: {} } }, null, 2) + '\n')
+  const changed = '# changed while confirming\n'
+  await assert.rejects(
+    () => runSetupOpenCode({
+      env,
+      dshHome,
+      stdout: sink(),
+      readOnlyTools: READ_ONLY,
+      confirm: async () => {
+        writeFileSync(paths.agents, changed)
+        return true
+      },
+    }),
+    /确认期间被其他进程修改/,
+  )
+  assert.equal(readFileSync(paths.agents, 'utf8'), changed)
+  assert.ok(!readFileSync(paths.configJson, 'utf8').includes('mempalace_*'))
+})
+
+test('setup 备份文件与目录权限为私有（0600/0700）', async () => {
+  const { env, dshHome, paths } = makeEnv()
+  mkdirSync(paths.dir, { recursive: true })
+  writeFileSync(paths.agents, '# rules\n')
+  writeFileSync(paths.configJson, JSON.stringify({ mcp: { servers: {} } }, null, 2) + '\n', { mode: 0o600 })
+  const applied = await runSetupOpenCode({
+    env,
+    dshHome,
+    stdout: sink(),
+    yes: true,
+    readOnlyTools: READ_ONLY,
+    now: new Date('2026-12-31T00:00:00Z'),
+  })
+  assert.equal(applied.ok, true)
+  const backup = applied.backups.find((file) => file.endsWith('.bak'))
+  assert.ok(backup)
+  assert.equal(statSync(backup).mode & 0o777, 0o600)
+  assert.equal(statSync(path.dirname(backup)).mode & 0o777, 0o700)
+  assert.equal(statSync(paths.configJson).mode & 0o777, 0o600)
+})
+
+test('setup 在存在前置冲突 mempalace 规则时拒绝写入', async () => {
+  const { env, dshHome, paths } = makeEnv()
+  mkdirSync(paths.dir, { recursive: true })
+  writeFileSync(paths.agents, '# rules\n')
+  const conflicting = {
+    mcp: { servers: {} },
+    permissions: [
+      { action: 'mempalace_*', resource: '*', effect: 'allow' },
+      ...buildOpenCodeGateRules(READ_ONLY),
+    ],
+  }
+  writeFileSync(paths.configJson, JSON.stringify(conflicting, null, 2) + '\n')
+  const before = readFileSync(paths.configJson, 'utf8')
+  await assert.rejects(
+    () => runSetupOpenCode({ env, dshHome, stdout: sink(), readOnlyTools: READ_ONLY, yes: true }),
+    /存在冲突/,
+  )
+  assert.equal(readFileSync(paths.configJson, 'utf8'), before)
+  assert.equal(existsSync(paths.agents) && readFileSync(paths.agents, 'utf8'), '# rules\n')
+})
+
+test('setup 在 drifted 规则 + 冲突前缀时也拒绝写入', async () => {
+  const { env, dshHome, paths } = makeEnv()
+  mkdirSync(paths.dir, { recursive: true })
+  writeFileSync(paths.agents, `# rules\n\n${renderManagedBlock()}\n`)
+  const expected = buildOpenCodeGateRules(READ_ONLY)
+  const drifted = expected.slice(0, 2) // 旧的/不完整的受管门禁块（缺少部分只读 allow）
+  const conflicting = {
+    mcp: { servers: { mempalace: { type: 'remote', url: 'http://127.0.0.1:8765/mcp' } } },
+    permissions: [
+      { action: 'mempalace_update_*', resource: '*', effect: 'allow' },
+      ...drifted,
+    ],
+  }
+  writeFileSync(paths.configJson, JSON.stringify(conflicting, null, 2) + '\n')
+  const before = readFileSync(paths.configJson, 'utf8')
+  await assert.rejects(
+    () => runSetupOpenCode({ env, dshHome, stdout: sink(), readOnlyTools: READ_ONLY, yes: true }),
+    /存在冲突/,
+  )
+  assert.equal(readFileSync(paths.configJson, 'utf8'), before)
+})
+
+test('setup 拒绝斜杠命令 TOCTOU：确认期间命令文件被创建/修改则中止', async () => {
+  const { env, dshHome, paths } = makeEnv()
+  mkdirSync(paths.dir, { recursive: true })
+  writeFileSync(paths.agents, '# rules\n')
+  writeFileSync(paths.configJson, JSON.stringify({ mcp: { servers: {} } }, null, 2) + '\n')
+  await assert.rejects(
+    () => runSetupOpenCode({
+      env,
+      dshHome,
+      stdout: sink(),
+      readOnlyTools: READ_ONLY,
+      confirm: async () => {
+        mkdirSync(path.dirname(paths.commandFile), { recursive: true })
+        writeFileSync(paths.commandFile, '# 用户手工创建的命令\n')
+        return true
+      },
+    }),
+    /斜杠命令|commands\/hunyi\.md.*确认期间被其他进程修改/,
+  )
+  assert.equal(readFileSync(paths.commandFile, 'utf8'), '# 用户手工创建的命令\n')
+  assert.ok(!readFileSync(paths.agents, 'utf8').includes('<!-- hunyi:begin -->'))
+  assert.ok(!readFileSync(paths.configJson, 'utf8').includes('mempalace_*'))
 })
 
 test('inspectOpenCodeGate 覆盖未配置、已配置、漂移与 hub 不可用', () => {

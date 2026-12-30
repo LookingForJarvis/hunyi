@@ -56,7 +56,7 @@ OpenCode 等入口只改带标记的托管块，不覆盖用户已有内容；�
 
 1. **status**：检查各 agent 的钩子是否存在、MCP 是否配置、门禁是否启用、版本是否匹配。
 2. **diff**：发现缺失或漂移时，只提出精确修改建议。
-3. **apply**：经用户确认后才改配置或托管块，并保留回滚记录。
+3. **apply**：`hunyi doctor --apply` 经预览与用户确认后才修复受管适配器与托管块，保留备份、读回校验、回执/失败回执，并更新 `$DSH_HOME/hunyi/adapters.json` 的本地适配器清单（`--dry-run` 只预览；托管 `capabilities`/`status` 始终以实时检测为准，自定义条目只可补 `path`/`version`/`notes`）。
 4. **probe**：`hunyi doctor --probe` 输出可粘贴到新会话的测试用例（读 `hunyi/core`、验证写拦截等），不自动开新会话烧 token。
 
 ## 思源智能体适配
@@ -66,20 +66,20 @@ OpenCode 等入口只改带标记的托管块，不覆盖用户已有内容；�
 - **指针**：只在 `workspace/data/ai/AGENTS.md` 追加 `<!-- hunyi:begin -->` / `<!-- hunyi:end -->` 的 4 行入口指针，不动原有规则。
 - **MCP**：通过思源内核 API（`/api/setting/patch`）在 `ai.mcp.servers` 登记/更新 `mempalace` HTTP MCP（`http://127.0.0.1:8765/mcp`，`trustToolAnnotations: true`），不直接改运行中的 `conf.json`。
 - **写门禁**：读取真实 MCP capabilities，按 hub `readOnlyHint` 写 `ai.agent.approvalPolicy.overrides`：写入/未知工具 `default: confirm`，只读工具 `default: allow`；保留其他工具的审批设置。
-- **安全**：预览 → 确认 → 备份（`conf.json` 与 `AGENTS.md`）→ API/文件写入 → 读回；受管服务 ID 与 override keys 存在 `$DSH_HOME/hunyi/state/siyuan-adapter.json`，`--remove` 只清理自己管理的部分。
+- **安全**：预览 → 确认 → 备份（`conf.json` 与 `AGENTS.md`）→ 重新读取并比对 `ai.mcp.servers` 防止并发覆盖 → API/文件写入 → 读回；失败时写失败回执并保留备份。受管服务 ID、是否由 hunyi 添加与 override keys 存在 `$DSH_HOME/hunyi/state/siyuan-adapter.json`，`--remove` 只清理自己管理的部分（保留用户自建的 mempalace MCP）。
 - **审计**：`hunyi audit import --source siyuan`（或 `all`）只读思源本地会话目录中的 MemPalace 工具调用元数据并幂等追加到本地审计 JSONL；不导入参数、结果文本或对话正文。
 - **能力声明**：`inject` + `mcp` + `gate` + `audit`（审计为本地会话目录按需导入，非实时钩子）。
 
-### 从思源同步 tools / projects / principles（只读识别）
+### 从思源同步 tools / projects / principles（识别 + 工具文档回写）
 
-`hunyi sync siyuan` 从固定来源只读识别，再同步到 MemPalace：
+`hunyi sync siyuan` 从固定来源识别并同步到 MemPalace；tools 额外把 `hunyi/tools` 回写为思源受管工具文档与总览：
 
-- **tools（双向）**：读取 `/概念笔记(N)/归档/工具旧稿/个人工具总管` 的 AttributeView 识别新工具；随后把 `hunyi/tools` 回写到思源固定目录 `/概念笔记(N)/工具` 的分类工具文档（`本地软件 / 命令行 / MCP 服务 / Agent Skill / SiYuan 插件 / 在线服务 / 模型与 API`）与根文档《工具》总览，带内容哈希、备份与读回校验。思源笔记本身、自动记账工具、AI 工具、MCP 与共享 Skill 同表并列；字段含 `文档 / 工程位置 / 启动命令 / 个人偏好 / 升级`，重新同步保留 Hunyi 侧维护字段。更新工具管理后必须运行 `hunyi sync siyuan --only tools`。
-- **projects**：读取 `/项目` 的直接子文档（跳过无正文的目录容器，提取名称、状态、摘要、下一步、卡点、最近更新）。
-- **principles**：读取固定原则笔记 `格言`、`为人处事的准则`、`个人素养与思维方法培养`、`笔记目录结构设计`；提取原文/出处/可操作表述/偏离信号/复查点，自动偏离信号标“待人工校准”。
-- **字段保留**：已人工校准的原则字段（可操作表述/偏离信号/复查点）与项目人工维护的状态/下一步/卡点/较新更新时间在重新同步时保留；思源文档显式写出的下一步/卡点优先更新。
+- **tools（识别 + 回写）**：读取 `/概念笔记(N)/归档/工具旧稿/个人工具总管` 的 AttributeView 识别新工具；随后把 `hunyi/tools` 回写到思源固定目录 `/概念笔记(N)/工具` 的分类工具文档（`本地软件 / 命令行 / MCP 服务 / Agent Skill / SiYuan 插件 / 在线服务 / 模型与 API`）与根文档《工具》总览，带内容哈希、备份与读回校验。思源笔记本身、自动记账工具、AI 工具、MCP 与共享 Skill 同表并列；字段含 `文档 / 工程位置 / 启动命令 / 初始化 / 自检 / 恢复 / 个人偏好 / 升级` 等；来源提供则更新、来源缺失则保留 Hunyi 侧已有值。更新工具管理后必须运行 `hunyi sync siyuan --only tools`。识别数量为空或骤降时默认拒绝移除受管条目（`--dry-run` 只警告并可预览，实际执行需显式 `--allow-shrink`）。
+- **projects**：读取 `/项目` 与 `/项目/归档` 的直接子文档（跳过无正文的目录容器与配置目录自身，提取名称、状态、摘要、下一步、卡点、最近更新；归档子树强制状态“归档”）。
+- **principles**：读取固定原则笔记 `格言`、`为人处事的准则`、`个人素养与思维方法培养`、`笔记目录结构设计`；提取原文/出处/可操作表述/偏离信号/复查点，自动偏离信号标“待人工校准”；复查点只映射到三个固定提醒点（新建项目 / 项目更新 / 周回顾）。
+- **字段保留**：已人工校准的原则字段（可操作表述/偏离信号/复查点；未校准的自动偏离信号与复查点随来源映射刷新）与项目人工维护的状态/下一步/卡点/较新更新时间在重新同步时保留；思源文档显式写出的下一步/卡点优先更新。
 - **来源配置**：支持 `--tool-path` / `--project-dir` / `--principle-path` 覆盖来源（可重复），或在 `$DSH_HOME/hunyi/state/sync-sources.json` 配置 `toolRegistryPaths` / `projectDirs` / `principlePaths`。
-- **写入安全**：只替换带 `来源：思源` 的受管条目，手工条目保留；预览 → 一次性确认 → 备份 → 写入 → 读回；不改动思源笔记本身。支持 `--dry-run`、`--yes`、`--only tools|projects|principles`；缺失的固定原则来源跳过并在预览中报告。
+- **写入安全**：只替换带 `来源：思源` 的受管条目，手工条目与人工维护字段保留；预览 → 一次性确认 → 备份 → 写入 → 读回；除浑仪管理的工具文档/总览外不改动思源其他笔记。支持 `--dry-run`、`--yes`、`--only tools|projects|principles`、`--allow-shrink`；缺失的固定原则来源跳过并在预览中报告。同步后可用 `hunyi tools check` / `hunyi projects check` / `hunyi principles check --checkpoint <新建项目|项目更新|周回顾>` 做只读体检。
 
 思源笔记本身仍是素材与人类阅读界面，不是运行时 SSOT；浑仪规则不复制进笔记，运行时以 MemPalace `hunyi/*` 为准。
 

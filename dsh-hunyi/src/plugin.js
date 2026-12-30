@@ -1,10 +1,10 @@
 /**
  * 浑仪 dsh 插件的核心装配逻辑（不依赖 Schemastery，便于单测）。
  */
-import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { AuditLogger } from './audit.js'
 import { normalizeConfig, POINTER_TEXT } from './config.js'
+import { ensurePrivateDir, writePrivateFile } from './fs-util.js'
 import { createGate } from './gate.js'
 import { createHubClient } from './hub.js'
 import { hunyiStateDir, resolveDshHome } from './paths.js'
@@ -12,8 +12,8 @@ import { WhitelistProvider } from './whitelist.js'
 
 function writeWhitelistCache(stateDir, entry, logger) {
   try {
-    mkdirSync(stateDir, { recursive: true })
-    writeFileSync(path.join(stateDir, 'whitelist.json'), `${JSON.stringify(entry, null, 2)}\n`, 'utf8')
+    ensurePrivateDir(stateDir)
+    writePrivateFile(path.join(stateDir, 'whitelist.json'), `${JSON.stringify(entry, null, 2)}\n`)
   } catch (error) {
     logger?.warn?.(`[hunyi] 白名单缓存写入失败（${stateDir}）：${error?.message || String(error)}`)
   }
@@ -48,6 +48,7 @@ export function applyHunyiPlugin(ctx, rawConfig = {}, deps = {}) {
 
   const audit = deps.audit || new AuditLogger({
     dshHome,
+    env: deps.env,
     dir: config.audit.dir,
     logger,
   })

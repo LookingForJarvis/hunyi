@@ -23,10 +23,10 @@
 | --- | --- | --- |
 | 浑仪（Hunyi） | 跨 agent 的规则与项目治理层，不是 agent 本体，也不是第二个记忆库 | 逻辑整体 |
 | 共享内核 | `hunyi/*` 规则、原则、状态 + 统一读写约定 + 共享 skill 定义 | MemPalace |
-| 主载体/总装配器 | `dsh-hunyi` 插件：注入指针、连接 MCP、写门禁、审计、`setup/init/doctor` | dsh |
+| 主载体/总装配器 | `dsh-hunyi` 插件：注入指针、连接 MCP、写门禁、审计、`setup/init/doctor/...` 全套管理命令 | dsh |
 | 薄适配器 | 各 agent 的入口钩子、MCP 配置、可选门禁；只做接入，不复制规则 | 宿主侧 |
 | 唯一事实源（SSOT） | 运行时的规则与状态只以 MemPalace `hunyi/*` 为准 | MemPalace |
-| 思源笔记 | 人类笔记与只读素材源：原则原文、工具表、设计讨论、人类可读副本 | 不自动写 |
+| 思源笔记 | 人类笔记与素材源：原则原文、旧版工具表、设计讨论；`/概念笔记(N)/工具` 由用户确认后的 `sync siyuan --only tools` 回写受管工具文档与总览 | 除受管工具文档/总览外不自动写 |
 | 本地审计日志 | 插件自动追加的 JSONL 元数据日志，是回顾的原始依据 | 本机文件 |
 | 运行日志 | 周回顾时从本地审计提炼、经确认后写入 MemPalace 的摘要 | `hunyi/log` |
 | `personal-toolbox` | 静态能力面：工具有哪些、怎么调、什么状态 | 共享 skill |
@@ -36,14 +36,18 @@
 
 ~~~text
 ┌──────────────── L3 管理层 ────────────────┐
-│ hunyi CLI：setup / init / doctor / help   │
+│ hunyi CLI：install/init/setup/sync/review │
+│ tools/projects/principles/audit/upgrade   │
+│ dashboard/schedule/doctor/help            │
 │ dsh-hunyi 插件（主载体与总装配器）        │
 └──────────────────┬────────────────────────┘
                    │
 ┌──────────────── L2 适配层 ────────────────┐
 │ dsh：inject + mcp + gate + audit（强）    │
-│ OpenCode：inject + mcp（中；gate 待实测） │
-│ 思源侧边 agent：弱/只读素材（能力待核实） │
+│ OpenCode：inject + mcp + gate + audit     │
+│   （permissions 门禁 + 本地会话按需导入） │
+│ 思源智能体：inject + mcp + gate + audit   │
+│   （approvalPolicy 门禁 + 本地会话导入）  │
 └──────────────────┬────────────────────────┘
                    │ MCP streamable-http：127.0.0.1:8765/mcp
 ┌──────────────── L1 共享内核 ──────────────┐
@@ -53,14 +57,14 @@
 └───────────────────────────────────────────┘
 ~~~
 
-- **L1 共享层**：继续使用现有 MemPalace HTTP hub，不新增第二套记忆；所有 agent 读同一份 `hunyi/*`。MCP 只是共享服务层，不承担强制注入或写门禁。
-- **L2 接入层**：每个 agent 一个薄适配器，按能力声明 `inject`（入口注入）、`mcp`（能连 MemPalace）、`gate`（写入拦截）、`audit`（自动留痕）。
-- **L3 管理层**：插件内提供 `bin/hunyi` 管理工具，维护本地适配器清单（agent、版本、路径、能力），统一做自检、差异检查、修复草案与回滚记录。
+- **L1 共享层**：继续使用现有 MemPalace HTTP hub，不新增第二套记忆；所有 agent 读同一份 `hunyi/*`。MCP 只是共享服务层，不承担强制注入或写门禁。单写者约束：仅一个 HTTP hub，禁止额外 stdio 写者。
+- **L2 接入层**：每个 agent 一个薄适配器，按能力声明 `inject`（入口注入）、`mcp`（能连 MemPalace）、`gate`（写入拦截）、`audit`（自动留痕；OpenCode/思源为本地会话元数据按需导入，非实时钩子）。
+- **L3 管理层**：插件内提供 `bin/hunyi` 管理工具，维护本地适配器清单（`$DSH_HOME/hunyi/adapters.json`：agent、版本、路径、能力）；`doctor` 只读自检，`doctor --apply` 经确认修复受管适配器并保留备份/回执/清单，`doctor --probe` 输出新会话验证用例。另有 `tools/projects/principles check|list` 只读体检与 `upgrade apply` 逐项确认应用。
 
 ## 边界三条
 
 - MemPalace 只管“记忆与规则”，不负责规划/执行角色权限；那是 dsh profile / preset / 权限层的事。
-- 思源是素材与人类阅读界面；除用户明确确认的写操作外，运行时不自动修改思源内容。
+- 思源是素材与人类阅读界面；除用户明确确认的写操作（含 `sync siyuan --only tools` 回写受管工具文档/总览）外，运行时不自动修改思源内容。
 - 本方案不承诺“所有 agent 行为完全一致”；只承诺共享同一事实源与协议，并按宿主能力提供不同强度的保证。
 
 相关阅读：[数据模型](data-model.md)、[写入与授权](write-policy.md)、[适配器](adapters.md)。
