@@ -9,6 +9,7 @@ import {
   loadSyncSourcesConfig,
   mergePrincipleFields,
   mergeProjectFields,
+  mergeToolFields,
   planSectionMerge,
   readSiyuanPrinciples,
   readSiyuanProjects,
@@ -367,6 +368,28 @@ test('同步字段合并保留人工维护的项目进度与已校准原则', ()
   assert.equal(calibrated.fields['可操作表述'], '人工改写的可操作表述')
   assert.equal(calibrated.fields['偏离信号'], '当出现 X 时提醒')
   assert.equal(calibrated.fields['适用复查点'], '新建项目 / 周回顾')
+
+  const tool = {
+    name: '工具A',
+    fields: {
+      名称: '工具A',
+      类别: '命令行',
+      文档: '/概念笔记(N)/工具/个人工具总管',
+      来源: '思源 /概念笔记(N)/工具/个人工具总管',
+    },
+  }
+  const mergedTool = mergeToolFields(tool, {
+    文档: '/自定义/文档',
+    个人偏好: '偏好用快捷键调用',
+    升级: '每年检查一次版本',
+  })
+  assert.equal(mergedTool.fields['文档'], '/概念笔记(N)/工具/个人工具总管')
+  assert.equal(mergedTool.fields['个人偏好'], '偏好用快捷键调用')
+  assert.equal(mergedTool.fields['升级'], '每年检查一次版本')
+  // 源表新增的文档字段优先于旧值
+  const explicitDoc = mergeToolFields({ ...tool, fields: { ...tool.fields, 文档: '/新/文档' } }, { 文档: '/旧/文档', 个人偏好: '保留' })
+  assert.equal(explicitDoc.fields['文档'], '/新/文档')
+  assert.equal(explicitDoc.fields['个人偏好'], '保留')
 })
 
 test('readSiyuanTools 按固定路径解析 AttributeView 行', async () => {
@@ -386,6 +409,7 @@ test('readSiyuanTools 按固定路径解析 AttributeView 行', async () => {
   assert.equal(result.tools[0].name, '工具A')
   assert.equal(result.tools[0].fields['类别'], '命令行')
   assert.equal(result.tools[0].fields['链接'], 'https://example.test/a')
+  assert.equal(result.tools[0].fields['文档'], '/概念笔记(N)/工具/个人工具总管')
   assert.equal(result.tools[0].fields['来源'], '思源 /概念笔记(N)/工具/个人工具总管')
   assert.equal(result.sources[0].avId, 'av-tools')
 })

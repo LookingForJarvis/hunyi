@@ -58,7 +58,7 @@ export function loadSyncSourcesConfig(options = {}) {
   }
 }
 
-const TOOL_FIELDS = ['名称', '类别', '用途', '调用方式', '状态', '替代品', '链接', '初始化', '自检', '恢复', '备注']
+const TOOL_FIELDS = ['名称', '类别', '用途', '调用方式', '状态', '替代品', '链接', '文档', '初始化', '自检', '恢复', '个人偏好', '升级', '备注']
 const PROJECT_FIELDS = ['名称', '状态', '立项理由', '下一步', '卡点', '最近更新']
 const PRINCIPLE_FIELDS = ['原文', '出处', '可操作表述', '偏离信号', '适用复查点']
 
@@ -160,6 +160,7 @@ export async function readSiyuanTools(client, options = {}) {
         if (field === '名称') normalized[field] = name
         else if (fields[field]) normalized[field] = singleLine(fields[field])
       }
+      if (!normalized['文档']) normalized['文档'] = doc.hpath
       normalized['来源'] = `思源 ${doc.hpath}`
       tools.push({ name, fields: normalized, sourcePath: doc.hpath, docId: doc.id })
     }
@@ -496,6 +497,19 @@ export function mergeProjectFields(project, existingFields) {
 }
 
 /**
+ * 工具同步字段合并：保留 Hunyi 侧维护的个人偏好、升级记录与文档指针，
+ * 以及 AV 未提供的人工补充字段；思源工具表已提供的字段优先更新。
+ */
+export function mergeToolFields(tool, existingFields) {
+  if (!existingFields) return tool
+  const fields = { ...tool.fields }
+  for (const field of ['文档', '个人偏好', '升级']) {
+    if (!fields[field] && existingFields[field]) fields[field] = existingFields[field]
+  }
+  return { ...tool, fields }
+}
+
+/**
  * 原则同步字段合并：保留已人工校准的可操作表述/偏离信号/复查点。
  */
 export function mergePrincipleFields(principle, existingFields) {
@@ -644,10 +658,14 @@ export async function runSyncSiyuan(options = {}) {
   if (toolResult) {
     const drawerId = await findHunyiDrawer(mcp, 'hunyi/tools')
     const current = await readDrawerContent(mcp, drawerId)
+    const existingFields = readExistingManagedFields(current, '工具')
+    const entries = toolResult.tools.map((tool) =>
+      mergeToolFields(tool, existingFields.get(tool.name)),
+    )
     const merge = planSectionMerge(current, {
       heading: '工具',
       placeholder: '（尚未登记工具）',
-      entries: toolResult.tools,
+      entries,
       fieldOrder: TOOL_FIELDS,
     })
     plans.push({

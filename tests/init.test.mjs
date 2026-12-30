@@ -31,6 +31,18 @@ test('种子定义齐全、顺序从 core 开始且内容非空', () => {
     assert.ok(seed.content.includes(seed.key))
     assert.ok(seed.room === 'core' || seed.room === 'technical')
   }
+  const toolsSeed = seeds.find((seed) => seed.key === 'hunyi/tools')
+  for (const name of ['思源笔记', 'OpenCode', 'dsh（DeepSeek Harness）', 'MemPalace', 'personal-toolbox', 'project-agenda', 'hunyi-upgrade']) {
+    assert.ok(toolsSeed.content.includes(`### ${name}`), `tools 种子缺少 ${name}`)
+  }
+  assert.match(toolsSeed.content, /思源笔记框架/)
+  assert.match(toolsSeed.content, /- 文档：/)
+  assert.match(toolsSeed.content, /- 个人偏好：/)
+  assert.match(toolsSeed.content, /- 升级：/)
+  const toolboxSeed = seeds.find((seed) => seed.key === 'hunyi/skills/personal-toolbox')
+  assert.match(toolboxSeed.content, /思源笔记本身是一个工具/)
+  assert.match(toolboxSeed.content, /个人使用偏好/)
+  assert.match(toolboxSeed.content, /工具升级/)
   assert.equal(normalizeLogicalKey('core'), 'hunyi/core')
   assert.equal(normalizeLogicalKey('hunyi/projects'), 'hunyi/projects')
   assert.equal(normalizeLogicalKey('random-source'), null)
