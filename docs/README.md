@@ -15,6 +15,7 @@
 | 读取路径、写入分级、审计与权限 | [write-policy.md](write-policy.md) |
 | dsh 插件：入口指针、MCP、写门禁、doctor | [dsh-plugin.md](dsh-plugin.md) |
 | OpenCode、思源与其他 agent 适配 | [adapters.md](adapters.md) |
+| 适配器工程手册（从 dsh/OpenCode/SiYuan 实践固化） | [adapter-playbook.md](adapter-playbook.md) |
 | 触发口令、能力/skill、偏离提醒、自我进化 | [workflows.md](workflows.md) |
 | v0.1 范围、验收、风险与待定项 | [v0.1.md](v0.1.md) |
 

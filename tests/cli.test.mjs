@@ -15,6 +15,7 @@ test('help 与 version 可用', () => {
   assert.match(help.stdout, /hunyi install/)
   assert.match(help.stdout, /hunyi init/)
   assert.match(help.stdout, /hunyi setup opencode/)
+  assert.match(help.stdout, /hunyi setup siyuan/)
   assert.match(help.stdout, /hunyi doctor/)
   assert.match(help.stdout, /新建项目/)
 })

@@ -3,6 +3,7 @@
  */
 import { readFileSync } from 'node:fs'
 import { AdapterError, runSetupOpenCode } from './adapters.js'
+import { runSetupSiyuan } from './siyuan.js'
 import { DEFAULT_PROFILE } from './paths.js'
 import { formatDoctorReport, runDoctor } from './doctor.js'
 import { InitError, runInit } from './init.js'
@@ -24,6 +25,7 @@ const HELP_TEXT = `浑仪（hunyi）— 本地跨 agent 的规则与项目治理
   hunyi install [--profile <name>] [--yes] [--dry-run] [--hub-url <url>]
   hunyi init [--yes] [--dry-run] [--hub-url <url>]
   hunyi setup opencode [--yes] [--dry-run] [--remove]
+  hunyi setup siyuan [--yes] [--dry-run] [--remove]
   hunyi doctor [--profile <name>] [--json] [--hub-url <url>] [--audit-dir <dir>]
 
 选项：
@@ -57,6 +59,13 @@ setup opencode（薄适配 + 写门禁）：
      并按 hub readOnlyHint 为只读工具追加 allow（仅支持纯 JSON 配置）。
   预览 → 确认 → 备份 → 写入 → 读回；--remove 移除托管块与受管 permissions。
   不自动改写 OpenCode 的 mcp/模型/密钥等配置。
+
+setup siyuan（思源智能体薄适配 + 写门禁）：
+  通过思源内核 API（运行中的思源）配置：
+  1. workspace/data/ai/AGENTS.md 的托管块（4 行入口指针，≤5 行）。
+  2. ai.mcp.servers 登记 MemPalace HTTP MCP。
+  3. ai.agent.approvalPolicy：只读工具 allow、写入工具 confirm。
+  预览 → 确认 → 备份 → 写入 → 读回；--remove 移除托管块、MCP 与受管审批覆盖。
 
 doctor（只读自检）：
   检查 dsh CLI 与版本、profile 中的插件安装、MCP 配置组合、hub 健康、
@@ -175,11 +184,11 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
         stderr.write(`hunyi: setup 只支持一个适配器参数\n运行 hunyi help 查看用法。\n`)
         return 2
       }
-      if (adapter !== 'opencode') {
-        stderr.write(`hunyi: 未知适配器：${adapter}（当前仅支持 opencode）\n`)
+      if (adapter !== 'opencode' && adapter !== 'siyuan') {
+        stderr.write(`hunyi: 未知适配器：${adapter}（当前支持 opencode、siyuan）\n`)
         return 2
       }
-      const result = await runSetupOpenCode({
+      const setupOptions = {
         env,
         stdout,
         ...(opts.dryRun ? { dryRun: true } : {}),
@@ -189,7 +198,10 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
         ...(io.input ? { input: io.input } : {}),
         ...(io.output ? { output: io.output } : {}),
         ...(io.adapterDeps ? { ...io.adapterDeps } : {}),
-      })
+      }
+      const result = adapter === 'siyuan'
+        ? await runSetupSiyuan(setupOptions)
+        : await runSetupOpenCode(setupOptions)
       return result.code ?? (result.ok ? 0 : 1)
     }
 

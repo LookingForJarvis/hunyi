@@ -19,7 +19,7 @@
 | --- | --- | --- | --- |
 | **dsh** | 插件：`systemPrompt.section()` + mcp-client + `tools/pre-execute` + 审计 | `inject` / `mcp` / `gate` / `audit` 全有 | 主载体与总装配器 |
 | **OpenCode** | 全局/项目 `AGENTS.md` 托管块 + MCP 配置 + `permissions` 写门禁 | `inject` + `mcp` + `gate`；`audit` 暂无 | 规则更新无需改入口文件；托管块只放不超过 5 行的指针；写门禁由 OpenCode permissions 提供 |
-| **思源侧边 agent** | 规则文档或 `AGENTS.md` 指针；能否接 MCP 待核实 | 弱；先按只读素材/人工查询 | 不承诺强制写门禁；不自动改智能体配置 |
+| **思源智能体** | `data/ai/AGENTS.md` 托管块 + 内核 API 配置 `ai.mcp.servers` + `ai.agent.approvalPolicy` | `inject` + `mcp` + `gate`；`audit` 暂无 | 写入工具 `confirm`、只读工具 `allow`；通过思源内核 API 修改，避免覆盖运行中的配置 |
 | 其他 MCP 客户端 | 自行配置连接 `http://127.0.0.1:8765/mcp` | 按实际声明 | 不依赖 dsh 常驻；运行时直接连 hub |
 
 ## 托管块规范
@@ -56,11 +56,19 @@ OpenCode 等入口只改带标记的托管块，不覆盖用户已有内容；�
 3. **apply**：经用户确认后才改配置或托管块，并保留回滚记录。
 4. **probe**：提供新会话测试用例（读 `hunyi/core`、验证写拦截），不自动开新会话烧 token。
 
-## 思源侧边界
+## 思源智能体适配
 
-- 思源是素材与人类阅读界面：原则原文、工具表、设计讨论都在这里作为输入，不是运行时 SSOT。
-- 思源侧的总体指导原则参考其笔记框架文档；浑仪规则不复制进笔记，运行时以 MemPalace `hunyi/*` 为准。
-- 思源侧边 agent 是否能接入 MCP 尚未核实；在验证前按弱能力处理，不自动修改 `data/ai/AGENTS.md` 或任何笔记。
+`hunyi setup siyuan`（需要思源桌面端正在运行）：
+
+- **指针**：只在 `workspace/data/ai/AGENTS.md` 追加 `<!-- hunyi:begin -->` / `<!-- hunyi:end -->` 的 4 行入口指针，不动原有规则。
+- **MCP**：通过思源内核 API（`/api/setting/patch`）在 `ai.mcp.servers` 登记/更新 `mempalace` HTTP MCP（`http://127.0.0.1:8765/mcp`，`trustToolAnnotations: true`），不直接改运行中的 `conf.json`。
+- **写门禁**：读取真实 MCP capabilities，按 hub `readOnlyHint` 写 `ai.agent.approvalPolicy.overrides`：写入/未知工具 `default: confirm`，只读工具 `default: allow`；保留其他工具的审批设置。
+- **安全**：预览 → 确认 → 备份（`conf.json` 与 `AGENTS.md`）→ API/文件写入 → 读回；受管服务 ID 与 override keys 存在 `$DSH_HOME/hunyi/state/siyuan-adapter.json`，`--remove` 只清理自己管理的部分。
+- **能力声明**：`inject` + `mcp` + `gate`；`audit` 暂无。
+
+思源笔记本身仍是素材与人类阅读界面，不是运行时 SSOT；浑仪规则不复制进笔记，运行时以 MemPalace `hunyi/*` 为准。
+
+更多可复用经验见 [adapter-playbook.md](adapter-playbook.md)。
 
 ## 后续适配原则
 

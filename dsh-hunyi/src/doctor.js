@@ -12,6 +12,7 @@ import {
 import path from 'node:path'
 import { inspectOpenCodeAdapter } from './adapters.js'
 import { FORBIDDEN_ENTRY_KEYS, monthKey } from './audit.js'
+import { inspectSiyuanAdapter } from './siyuan.js'
 import { POINTER_TEXT } from './config.js'
 import { buildWhitelist, checkHubHealth, createHubClient } from './hub.js'
 import {
@@ -154,6 +155,8 @@ function buildAdapterList({
   dshHome,
   opencodeStatus = 'not-managed',
   opencodeGateActive = false,
+  siyuanStatus = 'not-verified',
+  siyuanGateActive = false,
 }) {
   const manifestFile = path.join(hunyiRootDir(dshHome), 'adapters.json')
   const manifest = readJsonFile(manifestFile)
@@ -186,10 +189,18 @@ function buildAdapterList({
     },
     {
       name: 'siyuan',
-      capabilities: [],
-      status: 'not-verified',
+      capabilities: siyuanStatus === 'active'
+        ? ['inject', 'mcp', 'gate']
+        : siyuanStatus === 'partial' || siyuanStatus === 'drifted' || siyuanStatus === 'malformed'
+          ? ['inject', 'mcp']
+          : [],
+      status: siyuanStatus,
       version: null,
-      notes: '弱能力：只读素材/人工查询；MCP 能力待核实',
+      notes: siyuanStatus === 'active'
+        ? '思源智能体：托管块 + ai.mcp.servers 的 MemPalace HTTP MCP + approvalPolicy 写门禁；audit 暂无'
+        : siyuanStatus === 'not-verified'
+          ? '未找到思源工作空间或尚未接入；MCP/写门禁待配置'
+          : '思源适配未就绪；运行 hunyi setup siyuan 预览并配置',
     },
     {
       name: 'other-mcp-client',
@@ -493,6 +504,7 @@ export async function runDoctor(options = {}) {
   let whitelist = null
   let whitelistCache = null
   let readOnlyTools = Array.isArray(options.readOnlyTools) ? options.readOnlyTools : null
+  let hubToolNames = Array.isArray(options.hubTools) ? options.hubTools : null
   if (!health.ok) {
     checks.push({
       id: 'whitelist',
@@ -512,6 +524,9 @@ export async function runDoctor(options = {}) {
       const tools = await client.listTools()
       readOnlyTools = tools
         .filter((tool) => tool && tool.annotations?.readOnlyHint === true && typeof tool.name === 'string')
+        .map((tool) => tool.name)
+      hubToolNames = tools
+        .filter((tool) => tool && typeof tool.name === 'string')
         .map((tool) => tool.name)
       whitelist = buildWhitelist(tools, { prefix: 'mcp__mempalace__' })
       const cacheFile = whitelistCachePath(dshHome)
@@ -606,6 +621,18 @@ export async function runDoctor(options = {}) {
   checks.push(opencodeInfo.check)
   if (opencodeInfo.gateCheck) checks.push(opencodeInfo.gateCheck)
 
+  const siyuanInfo = inspectSiyuanAdapter({
+    env,
+    dshHome,
+    ...(options.hubUrl ? { hubUrl: options.hubUrl } : {}),
+    ...(options.siyuanPaths ? { paths: options.siyuanPaths } : {}),
+    ...(options.mcpUrl ? { mcpUrl: options.mcpUrl } : {}),
+    ...(readOnlyTools ? { readOnlyTools } : {}),
+    ...(hubToolNames ? { hubTools: hubToolNames } : {}),
+  })
+  checks.push(siyuanInfo.check)
+  if (siyuanInfo.gateCheck) checks.push(siyuanInfo.gateCheck)
+
   const adapterInfo = buildAdapterList({
     dshVersion,
     pluginInstalled: profileInfo.pluginInstalled,
@@ -613,6 +640,8 @@ export async function runDoctor(options = {}) {
     dshHome,
     opencodeStatus: opencodeInfo.status,
     opencodeGateActive: opencodeInfo.gate.status === 'active',
+    siyuanStatus: siyuanInfo.status,
+    siyuanGateActive: siyuanInfo.gate.status === 'active',
   })
   if (adapterInfo.manifestPresent && adapterInfo.manifestError) {
     checks.push({

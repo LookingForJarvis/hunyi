@@ -1,0 +1,61 @@
+# 适配器工程手册（从 dsh / OpenCode / SiYuan 实践固化）
+
+> 入口：[docs/README.md](README.md) · 目标：新增一个 agent 适配时，按同一套边界和验收清单落地，不重复踩坑。
+
+## 1. 先盘点宿主原语，再决定写什么
+
+按顺序问四个问题，优先使用宿主已有能力，不急着写自定义 runtime：
+
+| 能力 | 宿主里找什么 | 找不到时的诚实降级 |
+| --- | --- | --- |
+| `inject` | 系统提示词/规则文件是否支持托管块或插件注入 | 只保留托管块指针 |
+| `mcp` | 是否能配置 Streamable HTTP MCP，是否已有本机 hub | 声明仅人工/只读 |
+| `gate` | 是否有原生权限/审批规则可拦截工具调用 | 用语言层提示，不声称硬门禁 |
+| `audit` | 是否有工具执行事件或本地日志钩子 | 不记录，明确声明 `audit` 暂无 |
+
+已落地的三种宿主机制：
+
+- **dsh**：插件 API 注入 `systemPrompt.section()`；`tools/pre-execute` 门禁；`tools/result` 写本地 JSONL 审计。
+- **OpenCode**：`AGENTS.md` 托管块注入；`opencode.json` 的 `permissions` 数组提供 `ask`/`allow` 门禁；Node 侧无 audit。
+- **SiYuan 智能体**：`data/ai/AGENTS.md` 托管块注入；内核 API 写 `ai.mcp.servers`；`ai.agent.approvalPolicy` 提供 `confirm`/`allow` 门禁；无统一 audit。
+
+## 2. 四条固化约定
+
+1. **入口只放 4 行指针，不放规则正文**：规则与状态以 MemPalace `hunyi/*` 为唯一事实源，按需读取 `hunyi/core`。
+2. **只读白名单动态生成**：从 hub `tools/list` 的 `annotations.readOnlyHint === true` 生成；只读自动放行，写入/未知工具必须确认，白名单不可用时 fail-closed。
+3. **写入管理配置必须可回滚**：预览 → 一次确认 → 备份 → 原子写/宿主 API → 读回校验 → 回执；保留用户其他配置和已有规则。
+4. **能力声明诚实**：在 `doctor` 适配器清单里写清 `inject` / `mcp` / `gate` / `audit`，不把语言层提示包装成程序门禁。
+
+## 3. 托管块规范
+
+- 固定标记：`<!-- hunyi:begin -->` / `<!-- hunyi:end -->`。
+- 标记内不超过 5 行；只改标记区间，不覆盖文件其他内容。
+- 标记缺失时追加；标记内容不一致时替换；标记异常（重复/顺序错误）时拒绝修改。
+- 写入前备份到 `$DSH_HOME/hunyi/state/backups/<adapter>/`；重复执行保持幂等。
+
+## 4. 配置修改的安全模式
+
+- **正在运行的宿主优先走本机 API**，不要直接改它可能回写的配置文件（例如思源 `conf.json` 通过 `/api/setting/patch`）。
+- **纯 JSON 才自动结构化改写**；含注释的 JSONC 不自动改写（避免丢注释和密钥），`doctor` 提示人工处理。
+- **只增删自己管理的规则**：在 `$DSH_HOME/hunyi/state/<adapter>-*.json` 记录受管规则/服务 ID，移除时只清理自己的部分，保留用户已有规则。
+- **不输出密钥**：预览、日志、回执只展示配置结构、计数和路径，不打印 headers、token、API key。
+- **写完必读回**：以宿主实际状态（API 或文件）为准校验，而不是相信写入调用成功。
+
+## 5. 当前适配器矩阵
+
+| agent | inject | mcp | gate | audit | 配置入口 |
+| --- | --- | --- | --- | --- | --- |
+| **dsh** | 插件 4 行指针 | `@deepseek-ai/dsh-mcp-client` | `tools/pre-execute` → `ask` | 本地 JSONL（仅元数据） | `cordis.patch.yml` |
+| **OpenCode** | `AGENTS.md` 托管块 | `opencode.json` `mcp.servers.mempalace` | `permissions`：`mempalace_* → ask` + 只读 `allow` | 暂无 | `AGENTS.md` + `opencode.json` |
+| **SiYuan 智能体** | `data/ai/AGENTS.md` 托管块 | 内核 API 写入 `ai.mcp.servers` | `ai.agent.approvalPolicy`：写入 `confirm` + 只读 `allow` | 暂无 | `AGENTS.md` + 思源内核配置 |
+| 其他 MCP 客户端 | 按客户端能力 | 直连 `http://127.0.0.1:8765/mcp` | 由客户端权限/人工确认 | 按客户端能力 | 客户端自身 |
+
+## 6. 新适配器落地清单
+
+- [ ] 明确注入文件/插件 API，写入 ≤5 行指针
+- [ ] 配置 MemPalace HTTP MCP（`http://127.0.0.1:8765/mcp`），不启动第二个 stdio 写者
+- [ ] 找到宿主原生门禁原语，映射 hub `readOnlyHint` 为只读放行、其余为确认/询问
+- [ ] 实现 `setup <agent>`：`--dry-run`、确认、备份、读回、`--remove`、幂等
+- [ ] 实现 `doctor` 检查：托管块、MCP、门禁配置漂移、能力声明
+- [ ] 单元测试覆盖预览、取消、写入、幂等、移除、异常标记
+- [ ] 更新本手册与 `docs/adapters.md` 的适配器矩阵

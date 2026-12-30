@@ -2,7 +2,7 @@
 
 浑仪的 dsh 插件（主载体与总装配器）：注入薄入口指针、装配 MemPalace MCP 客户端、提供写门禁与本地审计。
 
-> v0.1 开发中：已实现插件运行时、`hunyi install`（从零一条命令安装，含缺失 MemPalace 时自动安装与启动 hub）、`hunyi init`（只补缺失种子）、`hunyi setup opencode`（托管块适配）、`hunyi doctor` / `help`。规则正文不存放在本包，运行时以 MemPalace `hunyi/*` 为唯一事实源。
+> v0.1 开发中：已实现插件运行时、`hunyi install`（从零一条命令安装，含缺失 MemPalace 时自动安装与启动 hub）、`hunyi init`（只补缺失种子）、`hunyi setup opencode` / `hunyi setup siyuan`（托管块 + 原生权限写门禁适配）、`hunyi doctor` / `help`。规则正文不存放在本包，运行时以 MemPalace `hunyi/*` 为唯一事实源。
 
 ## 安装
 
@@ -59,6 +59,21 @@ dsh plugin --profile desktop remove dsh-hunyi
 
 `hunyi doctor` 会检查 OpenCode 托管块是否缺失/漂移、`opencode.json(c)` 是否已配置本机 MemPalace remote MCP，以及 `permissions` 写门禁是否与当前 hub 工具清单一致；不自动改写 OpenCode 的 MCP 等配置。
 
+### 思源智能体适配
+
+需要思源桌面端正在运行；通过内核 API 配置：
+
+```bash
+./bin/hunyi setup siyuan --dry-run   # 预览
+./bin/hunyi setup siyuan             # 确认后写入（自动备份）
+./bin/hunyi setup siyuan --remove    # 移除托管块、MCP 与受管审批覆盖
+```
+
+- `data/ai/AGENTS.md`：4 行入口指针托管块
+- `ai.mcp.servers`：登记/更新 `mempalace` HTTP MCP
+- `ai.agent.approvalPolicy`：只读工具 `allow`、写入工具 `confirm`（按 hub `readOnlyHint`），保留其他工具审批设置
+- `hunyi doctor` 检查托管块、MCP、approvalPolicy 是否缺失或漂移；不直接改写运行中的 `conf.json`
+
 插件包自带的 `cordis.patch.yml` 会装配两行，因此标准安装命令本身就是完整安装过程：
 
 - `hunyi-mempalace`：`@deepseek-ai/dsh-mcp-client`，`streamable-http` 连接 `http://127.0.0.1:8765/mcp`，`on-demand` 工具加载、自动重连、启动失败不阻塞。
@@ -106,6 +121,8 @@ npm test
 node bin/hunyi help
 node bin/hunyi install --dry-run
 node bin/hunyi init --dry-run
+node bin/hunyi setup opencode --dry-run
+node bin/hunyi setup siyuan --dry-run
 node bin/hunyi doctor
 node bin/hunyi doctor --json
 ```

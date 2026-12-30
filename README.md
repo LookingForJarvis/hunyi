@@ -77,6 +77,23 @@ OpenCode 适配只维护两部分：
 
 写入前会备份原文件到 `$DSH_HOME/hunyi/state/backups/opencode/`。`opencode.json(c)` 中的本机 MemPalace remote MCP 配置由 `doctor` 检查，不会自动改写。OpenCode 能力声明为 `inject` + `mcp` + `gate`（写门禁由 OpenCode permissions 提供；`audit` 暂无）。修改后重启 OpenCode 或新建会话生效。
 
+### 思源智能体适配
+
+需要思源桌面端正在运行；通过思源内核 API 配置，不直接改运行中的 `conf.json`：
+
+```bash
+./bin/hunyi setup siyuan --dry-run   # 预览托管块、MCP、approvalPolicy 写门禁
+./bin/hunyi setup siyuan             # 预览 → 确认 → 备份 → 写入 → 读回
+./bin/hunyi setup siyuan --remove    # 移除托管块、MemPalace MCP 与受管审批覆盖
+```
+
+- `data/ai/AGENTS.md` 追加 4 行托管块，保留原有规则
+- `ai.mcp.servers` 登记/更新 `mempalace` HTTP MCP
+- `ai.agent.approvalPolicy`：按 hub `readOnlyHint` 设置只读工具 `allow`、写入工具 `confirm`，其他工具审批设置保留
+- 能力声明：`inject` + `mcp` + `gate`；`audit` 暂无
+
+适配器工程经验已固化到 [docs/adapter-playbook.md](docs/adapter-playbook.md)。
+
 ## 使用方式
 
 ### 命令行（hunyi CLI）
@@ -90,8 +107,10 @@ node bin/hunyi install --dry-run             # 预览从零安装计划
 node bin/hunyi install                       # 从零一条命令安装
 node bin/hunyi init --dry-run                # 预览缺失种子
 node bin/hunyi init                          # 只补缺失种子
-node bin/hunyi setup opencode --dry-run      # 预览 OpenCode 托管块
-node bin/hunyi setup opencode                # 安装/更新 OpenCode 托管块
+node bin/hunyi setup opencode --dry-run      # 预览 OpenCode 托管块与写门禁
+node bin/hunyi setup opencode                # 安装/更新 OpenCode 适配
+node bin/hunyi setup siyuan --dry-run        # 预览思源智能体适配
+node bin/hunyi setup siyuan                  # 安装/更新思源适配
 node bin/hunyi doctor                        # 自检默认 hunyi profile
 node bin/hunyi doctor --profile desktop      # 自检桌面端 profile
 node bin/hunyi doctor --profile desktop --json
@@ -145,7 +164,7 @@ node bin/hunyi doctor --audit-dir <dir>       # 指定检查的审计目录
 
 写入门禁会自动生效：只读的 MemPalace 工具调用直接放行；非只读调用（写入、更新、删除等）会弹出确认，未确认不会执行。只读白名单来自 hub 的 `tools/list` 与 `readOnlyHint`；白名单不可用时按 fail-closed 处理。
 
-> 当前 v0.1 已具备：入口指针、MemPalace MCP 读取/写门禁、本地审计、`install`/`init`/`setup opencode`/`help`/`doctor`、8 个 `hunyi/*` 种子定义，以及 OpenCode 的托管块 + permissions 写门禁适配。剩余为真实会话验收、token/拒绝路径实测与发布收尾。
+> 当前 v0.1 已具备：入口指针、MemPalace MCP 读取/写门禁、本地审计、`install`/`init`/`setup opencode`/`setup siyuan`/`help`/`doctor`、8 个 `hunyi/*` 种子定义，以及 OpenCode 与思源智能体的托管块 + 原生权限写门禁适配。剩余为真实会话验收、token/拒绝路径实测与发布收尾。
 
 ## 文档
 
