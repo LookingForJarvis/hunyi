@@ -55,7 +55,8 @@ const HELP_TEXT = `浑仪（hunyi）— 本地跨 agent 的规则与项目治理
   --proposals <file>    upgrade 合并 agent/LLM 生成的结构化提案 JSON
   --id <id>             upgrade apply 只应用指定 id 的提案
   --output <file>       dashboard 输出 HTML 路径（默认 $DSH_HOME/hunyi/state/dashboard.html）
-  --summary <file>      dashboard 读取大模型总结 JSON（含 summaryDurationMs）
+  --summary <file>      dashboard 显式指定大模型总结 JSON（默认自动读取 $DSH_HOME/hunyi/state/dashboard-summary.json）
+  --no-summary          dashboard 忽略默认总结文件，只做程序渲染
   --snapshot <file>     dashboard 额外输出结构化状态快照 JSON（供大模型总结使用）
   --source <name>       audit import 指定来源：all / opencode / siyuan
   --job <name>          schedule 指定任务：review / dashboard（默认 review）
@@ -196,7 +197,7 @@ const EXAMPLES_TEXT = `浑仪使用示例（full shots）
 10. 看板（可选大模型总结）
     hunyi dashboard --snapshot $DSH_HOME/hunyi/state/dashboard-snapshot.json
     # 基于快照写 summary JSON（含 summaryDurationMs/summary/highlights/focus/risks）
-    hunyi dashboard --summary summary.json
+    hunyi dashboard --summary summary.json   # 或保存到 $DSH_HOME/hunyi/state/dashboard-summary.json 自动读取
     # 打开 $DSH_HOME/hunyi/state/dashboard.html，可看到“看板加载时间 = 大模型总结 + 程序执行”
 
 11. 定时任务（macOS LaunchAgent）
@@ -219,7 +220,7 @@ const COMMAND_HELP = {
   sync: `用法：hunyi sync siyuan [--only tools|projects|principles] [--dry-run] [--yes]\n可选 --tool-path / --project-dir / --principle-path 覆盖来源（可重复），或配置 $DSH_HOME/hunyi/sync-sources.json。\n只替换带“来源：思源”的受管条目，保留手工条目与已校准字段。`,
   review: `用法：hunyi review [--days <n>] [--conclusion <text>] [--dry-run] [--yes]\n汇总本地审计 JSONL 元数据（含可选导入的 OpenCode/思源会话元数据）与项目状态，写入 hunyi/log；--conclusion 同时写 hunyi/review。`,
   upgrade: `用法：hunyi upgrade [--days <n>] [--proposals <file>] [--json] [--dry-run] [--yes]\n      hunyi upgrade apply <file> [--id <id>] [--dry-run] [--yes]\n生成/合并证据驱动提案写入 hunyi/review；--json 输出证据供 agent 生成更完整提案；apply 逐项确认应用带 apply.key/content 的提案（白名单 key、备份、读回）。`,
-  dashboard: `用法：hunyi dashboard [--output <file>] [--snapshot <file>] [--summary <file>]\n读取 hunyi/* 生成静态 HTML 看板。--snapshot 输出结构化状态；--summary 传入大模型总结 JSON（含 summaryDurationMs），页面显示“看板加载时间 = 大模型总结 + 程序执行”。`,
+  dashboard: `用法：hunyi dashboard [--output <file>] [--snapshot <file>] [--summary <file>] [--no-summary]\n读取 hunyi/* 生成静态 HTML 看板。--snapshot 输出结构化状态；--summary 传入大模型总结 JSON（含 summaryDurationMs）；未指定时自动读取 $DSH_HOME/hunyi/state/dashboard-summary.json；页面显示“看板加载时间 = 大模型总结 + 程序执行”。`,
   audit: `用法：hunyi audit import [--source all|opencode|siyuan] [--days <n>]\n只读提取 OpenCode 会话库与思源智能体会话中的 MemPalace 工具调用元数据，幂等追加到本地审计 JSONL；不读取参数正文或对话。`,
   schedule: `用法：hunyi schedule status|install|remove [--job review|dashboard] [--weekday 0-6] [--hour 0-23] [--minute 0-59] [--days <n>] [--dry-run] [--yes]\nmacOS LaunchAgent 定时任务；默认 review 每周日 20:00 运行 hunyi review --yes --days 7。`,
   doctor: `用法：hunyi doctor [--profile <name>] [--json] [--probe] [--hub-url <url>] [--audit-dir <dir>]\n只读自检 hub、插件、白名单、审计目录与适配器（含 OpenCode/思源 gate、斜杠命令、能力声明）。--probe 输出可粘贴新会话的验证用例。`,
@@ -253,6 +254,7 @@ function parseArgs(argv) {
     hour: undefined,
     minute: undefined,
     probe: false,
+    noSummary: false,
     extra: [],
     hubUrl: undefined,
     auditDir: undefined,
@@ -316,6 +318,8 @@ function parseArgs(argv) {
       i += 1
     } else if (arg === '--probe') {
       opts.probe = true
+    } else if (arg === '--no-summary') {
+      opts.noSummary = true
     } else if (arg === '--tool-path' || arg === '--project-dir' || arg === '--principle-path') {
       const value = argv[i + 1]
       if (!value || value.startsWith('-')) throw new Error(`${arg} 需要一个思源 hpath`)
@@ -485,6 +489,7 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
         stdout,
         ...(opts.output ? { output: opts.output } : {}),
         ...(opts.summary ? { summaryFile: opts.summary } : {}),
+        ...(opts.noSummary ? { useDefaultSummary: false } : {}),
         ...(opts.snapshot ? { snapshot: opts.snapshot } : {}),
         ...(opts.hubUrl ? { hubUrl: opts.hubUrl } : {}),
         ...(io.dashboardDeps ? { ...io.dashboardDeps } : {}),

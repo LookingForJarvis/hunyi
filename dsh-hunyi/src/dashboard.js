@@ -109,6 +109,10 @@ export function loadSummaryFile(file) {
   return normalizeSummary(parsed)
 }
 
+export function defaultSummaryPath(dshHome) {
+  return path.join(hunyiStateDir(dshHome), 'dashboard-summary.json')
+}
+
 export function buildSnapshot(dashboard) {
   const projectCounts = { 进行中: 0, 完成: 0, 归档: 0, 其他: 0 }
   for (const project of dashboard.projects) {
@@ -176,9 +180,12 @@ export function renderDashboard(data) {
       <td>${escapeHtml(fields['最近更新'] || '')}</td>
     </tr>`
   }).join('')
+  const summaryMeta = [summary?.model, summary?.generatedAt ? `总结生成于 ${summary.generatedAt}` : '']
+    .filter(Boolean)
+    .join(' · ')
   const summaryPanel = summary
     ? `<div class="panel summary">
-  <h2>大模型状态总结${summary.model ? ` <span class="empty">· ${escapeHtml(summary.model)}</span>` : ''}</h2>
+  <h2>大模型状态总结${summaryMeta ? ` <span class="empty">· ${escapeHtml(summaryMeta)}</span>` : ''}</h2>
   ${summary.summary ? `<p>${escapeHtml(summary.summary)}</p>` : '<p class="empty">未提供总结正文</p>'}
   ${summary.highlights.length > 0 ? `<h3>要点</h3>${renderList(summary.highlights, (item) => escapeHtml(item))}` : ''}
   ${summary.focus.length > 0 ? `<h3>建议聚焦</h3>${renderList(summary.focus, (item) => escapeHtml(item))}` : ''}
@@ -259,7 +266,20 @@ export async function runDashboard(options = {}) {
   const fetchImpl = options.fetchImpl || globalThis.fetch
   const now = options.now || new Date()
   const startedAt = Date.now()
-  const summary = options.summaryFile ? loadSummaryFile(options.summaryFile) : null
+  let summary = null
+  let summaryWarning = null
+  if (options.summaryFile) {
+    summary = loadSummaryFile(options.summaryFile)
+  } else if (options.useDefaultSummary !== false) {
+    const fallback = defaultSummaryPath(dshHome)
+    if (existsSync(fallback)) {
+      try {
+        summary = loadSummaryFile(fallback)
+      } catch (error) {
+        summaryWarning = `默认看板总结无法读取，已忽略：${error?.message || String(error)}`
+      }
+    }
+  }
   const hub = hubUrls(env, options.hubUrl)
   const health = await checkHubHealth({ healthUrl: hub.healthUrl, timeoutMs: 2000, fetchImpl })
   if (!health.ok) throw new DashboardError(`MemPalace hub 不可用（${hub.healthUrl}）：${health.error}`)
@@ -296,7 +316,8 @@ export async function runDashboard(options = {}) {
   mkdirSync(path.dirname(output), { recursive: true })
   writeFileSync(output, renderDashboard(dashboard), 'utf8')
   stdout.write(`浑仪看板已生成：${output}\n`)
+  if (summaryWarning) stdout.write(`警告：${summaryWarning}\n`)
   stdout.write(`工具 ${dashboard.tools.length} / 项目 ${dashboard.projects.length} / 原则 ${dashboard.principles.length} / 日志摘要 ${dashboard.logs.length} / 回顾与提案 ${dashboard.reviews.length}\n`)
   stdout.write(`看板加载时间：${dashboard.totalDurationMs} ms（大模型总结 ${summary ? `${summary.summaryDurationMs} ms` : '未提供 0 ms'} + 程序执行 ${dashboard.durationMs} ms）\n`)
-  return { ok: true, code: 0, output, ...dashboard }
+  return { ok: true, code: 0, output, ...dashboard, ...(summaryWarning ? { summaryWarning } : {}) }
 }
