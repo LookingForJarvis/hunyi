@@ -93,21 +93,23 @@ OpenCode 适配维护两部分：
 - `ai.agent.approvalPolicy`：按 hub `readOnlyHint` 设置只读工具 `allow`、写入工具 `confirm`，其他工具审批设置保留
 - 能力声明：`inject` + `mcp` + `gate`；`audit` 暂无
 
-#### 从思源同步 tools / projects
+#### 从思源同步 tools / projects / principles
 
-`hunyi/tools`、`hunyi/projects` 可以通过固定思源来源自动识别，不需要手工逐条维护：
+`hunyi/tools`、`hunyi/projects`、`hunyi/principles` 可以通过固定思源来源自动识别，不需要手工逐条维护：
 
 ```bash
-./bin/hunyi sync siyuan --dry-run      # 只读识别 + 预览
-./bin/hunyi sync siyuan                # 预览 → 确认 → 备份 → 写入 → 读回
-./bin/hunyi sync siyuan --only tools   # 只同步工具
-./bin/hunyi sync siyuan --only projects
+./bin/hunyi sync siyuan --dry-run          # 只读识别 + 预览
+./bin/hunyi sync siyuan                    # 预览 → 确认 → 备份 → 写入 → 读回
+./bin/hunyi sync siyuan --only tools       # 只同步工具
+./bin/hunyi sync siyuan --only projects    # 只同步项目
+./bin/hunyi sync siyuan --only principles  # 只同步原则
 ```
 
 固定来源：
 
 - **tools**：`/概念笔记(N)/工具/个人工具总管` 的 AttributeView 工具表（按表字段转为 `hunyi/tools` 条目）
 - **projects**：`/项目` 的直接子文档（跳过无正文的目录容器；提取名称、状态、摘要、下一步、卡点、最近更新）
+- **principles**：固定原则笔记（`格言`、`为人处事的准则`、`个人素养与思维方法培养`、`笔记目录结构设计`）——提取原文/出处/可操作表述/偏离信号/复查点；自动生成的偏离信号标注“待人工校准”
 
 同步只替换带 `来源：思源` 的受管条目，手工维护的条目（如测试项目）保留；写入前备份到 `$DSH_HOME/hunyi/state/backups/sync-siyuan/`，写入后读回校验；不改动思源笔记本身。
 

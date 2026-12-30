@@ -29,7 +29,7 @@ const HELP_TEXT = `浑仪（hunyi）— 本地跨 agent 的规则与项目治理
   hunyi init [--yes] [--dry-run] [--hub-url <url>]
   hunyi setup opencode [--yes] [--dry-run] [--remove]
   hunyi setup siyuan [--yes] [--dry-run] [--remove]
-  hunyi sync siyuan [--only tools|projects] [--yes] [--dry-run] [--hub-url <url>]
+  hunyi sync siyuan [--only tools|projects|principles] [--yes] [--dry-run] [--hub-url <url>]
   hunyi review [--days <n>] [--conclusion <text>] [--yes] [--dry-run] [--hub-url <url>]
   hunyi upgrade [--days <n>] [--yes] [--dry-run] [--hub-url <url>]
   hunyi doctor [--profile <name>] [--json] [--hub-url <url>] [--audit-dir <dir>]
@@ -39,7 +39,7 @@ const HELP_TEXT = `浑仪（hunyi）— 本地跨 agent 的规则与项目治理
   -y, --yes             跳过确认直接执行（仅在你已明确接受预览内容时使用）
   --dry-run             只打印计划/预览，不做任何修改
   --remove              setup opencode / siyuan 时移除托管块与受管配置
-  --only <kind>         sync siyuan 只识别 tools 或 projects
+  --only <kind>         sync siyuan 只识别 tools、projects 或 principles
   --days <n>            review / upgrade 统计最近 n 天（默认 review 7，upgrade 30）
   --conclusion <text>   review 时同时写入 hunyi/review 的周回顾结论
   --json                doctor 输出结构化 JSON
@@ -81,8 +81,10 @@ sync siyuan（从思源固定目录/工具表识别并同步到 MemPalace）：
     按字段转换为 hunyi/tools 条目。
   - projects：读取固定项目目录（默认 /项目）的直接子文档，提取名称/状态/摘要/
     下一步/卡点/最近更新，写入 hunyi/projects。
+  - principles：读取固定原则笔记（格言、为人处事的准则、个人素养与思维方法培养、
+    笔记目录结构设计），提取原文/出处/可操作表述/偏离信号/复查点，写入 hunyi/principles。
   只替换带「来源：思源」的受管条目，保留手工条目；预览 → 确认 → 备份 → 写入 →
-  读回；不改动思源笔记本身。支持 --dry-run、--yes、--only tools|projects。
+  读回；不改动思源笔记本身。支持 --dry-run、--yes、--only tools|projects|principles。
 
 review（周回顾摘要）：
   读取本地 dsh 审计 JSONL（仅元数据）与 hunyi/projects 状态，汇总调用/门禁/

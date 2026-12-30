@@ -5,7 +5,9 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { sink } from './helpers/mock-hub.mjs'
 import {
+  extractPrincipleCandidates,
   planSectionMerge,
+  readSiyuanPrinciples,
   readSiyuanProjects,
   readSiyuanTools,
   runSyncSiyuan,
@@ -34,6 +36,15 @@ const PROJECT_SEED = `# 浑仪 · 项目与待办（hunyi/projects）
 - 名称：手工项目
 - 状态：进行中
 - 下一步：人工维护
+`
+
+const PRINCIPLE_SEED = `# 浑仪 · 原则（hunyi/principles）
+
+## 使用约定
+- 每条原则记录：id、原文/出处、可操作表述、偏离信号、适用复查点。
+
+## 条目
+（暂无经确认的原则条目）
 `
 
 function makeFixture(options = {}) {
@@ -127,6 +138,7 @@ function makeFixture(options = {}) {
   const drawers = new Map([
     ['drawer-tools', { id: 'drawer-tools', key: 'hunyi/tools', content: TOOL_SEED }],
     ['drawer-projects', { id: 'drawer-projects', key: 'hunyi/projects', content: options.projectSeed || PROJECT_SEED }],
+    ['drawer-principles', { id: 'drawer-principles', key: 'hunyi/principles', content: PRINCIPLE_SEED }],
   ])
   if (options.toolsSeed) drawers.get('drawer-tools').content = options.toolsSeed
 
@@ -259,6 +271,48 @@ test('planSectionMerge 只替换带来源标记的受管条目并保留手工条
   assert.deepEqual(removed.removed, ['旧受管工具'])
   assert.ok(!removed.content.includes('旧受管工具'))
   assert.ok(removed.content.includes('手工工具'))
+})
+
+test('extractPrincipleCandidates 从固定笔记提取原文/出处并跳过元数据', () => {
+  const kramdown = `---
+title: 格言
+date: 2026-05-24
+---
+
+# 格言
+
+> 测试原则一：先验证再行动，不要凭猜测下结论
+
+- **测试原则二**：保持简单，聚焦当前目标
+- [ ] 待办事项不应该成为原则
+
+## 来源
+
+- [1] https://example.test/source
+`
+  const items = extractPrincipleCandidates(kramdown, '/主题知识(K)/我的/个人素养与思维方法培养/格言')
+  assert.equal(items.length, 2)
+  assert.match(items[0].name, /^P-[0-9a-f]{8} · /)
+  assert.match(items[0].fields['原文'], /先验证再行动/)
+  assert.equal(items[0].fields['出处'], '思源 /主题知识(K)/我的/个人素养与思维方法培养/格言')
+  assert.equal(items[0].fields['适用复查点'], '新建项目 / 项目更新 / 周回顾')
+  assert.match(items[0].fields['偏离信号'], /待人工校准/)
+  assert.match(items[1].fields['原文'], /^\*\*测试原则二\*\*/)
+  assert.ok(!items.some((item) => item.fields['原文'].includes('https://')))
+  assert.ok(!items.some((item) => item.fields['原文'].includes('待办事项')))
+})
+
+test('readSiyuanPrinciples 缺失固定笔记时跳过并报告', async () => {
+  const client = {
+    async post(apiPath) {
+      if (apiPath === '/api/query/sql') return []
+      return {}
+    },
+  }
+  const result = await readSiyuanPrinciples(client)
+  assert.equal(result.principles.length, 0)
+  assert.equal(result.missing.length, 4)
+  assert.ok(result.sources.every((source) => source.missing))
 })
 
 test('readSiyuanTools 按固定路径解析 AttributeView 行', async () => {
