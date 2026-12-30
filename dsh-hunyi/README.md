@@ -1,0 +1,130 @@
+# dsh-hunyi
+
+浑仪的 dsh 插件（主载体与总装配器）：注入薄入口指针、装配 MemPalace MCP 客户端、提供写门禁与本地审计。
+
+> v0.1 开发中：已实现插件运行时、`hunyi install`（从零一条命令安装，含缺失 MemPalace 时自动安装与启动 hub）、`hunyi init`（只补缺失种子）、`hunyi setup opencode` / `hunyi setup siyuan`（托管块 + 原生权限写门禁适配）、`hunyi doctor` / `help`。规则正文不存放在本包，运行时以 MemPalace `hunyi/*` 为唯一事实源。
+
+## 安装
+
+### 从零一条命令安装（推荐）
+
+在 `hunyi-source` 仓库根目录执行：
+
+```bash
+./bin/hunyi install
+```
+
+安装器会先预览并确认，然后自动处理缺失的 MemPalace（`uv tool install mempalace>=3.12.0,<3.13`，必要时通过 Homebrew 安装 uv）、启动本机单写者 HTTP hub（macOS 使用 LaunchAgent）、用 dsh 标准命令安装本插件、只写入缺失的 `hunyi/*` 种子 key，最后运行 doctor 验证。
+
+```bash
+./bin/hunyi install --dry-run   # 只预览，不修改
+./bin/hunyi install --yes       # 跳过确认
+```
+
+### 仅安装插件（标准命令）
+
+MemPalace 已就绪时，只需 dsh 标准命令：
+
+```bash
+# 桌面端实际使用的 profile
+dsh plugin --profile desktop add ./dsh-hunyi
+
+# 仅隔离验证时使用独立 profile
+dsh plugin --profile hunyi add ./dsh-hunyi
+```
+
+安装或更新后重启 dsh 桌面端。卸载/回滚：
+
+```bash
+dsh plugin --profile desktop remove dsh-hunyi
+```
+
+### 只补缺失种子
+
+```bash
+./bin/hunyi init            # 预览 → 确认 → 写入 → 读回
+./bin/hunyi init --dry-run  # 只预览
+```
+
+### OpenCode 托管块与写门禁适配
+
+- 在 OpenCode `AGENTS.md` 中维护 `<!-- hunyi:begin -->` / `<!-- hunyi:end -->` 之间的 ≤5 行入口指针。
+- 在 `opencode.json` 的 `permissions` 末尾追加受管写门禁规则：`mempalace_* → ask`，并按 hub 的 `readOnlyHint` 为只读工具追加 `allow`（保留用户已有规则与其他配置字段）。
+
+```bash
+./bin/hunyi setup opencode --dry-run   # 预览
+./bin/hunyi setup opencode             # 确认后写入（自动备份）
+./bin/hunyi setup opencode --remove    # 移除托管块与受管 permissions
+```
+
+`hunyi doctor` 会检查 OpenCode 托管块是否缺失/漂移、`opencode.json(c)` 是否已配置本机 MemPalace remote MCP，以及 `permissions` 写门禁是否与当前 hub 工具清单一致；不自动改写 OpenCode 的 MCP 等配置。
+
+### 思源智能体适配
+
+需要思源桌面端正在运行；通过内核 API 配置：
+
+```bash
+./bin/hunyi setup siyuan --dry-run   # 预览
+./bin/hunyi setup siyuan             # 确认后写入（自动备份）
+./bin/hunyi setup siyuan --remove    # 移除托管块、MCP 与受管审批覆盖
+```
+
+- `data/ai/AGENTS.md`：4 行入口指针托管块
+- `ai.mcp.servers`：登记/更新 `mempalace` HTTP MCP
+- `ai.agent.approvalPolicy`：只读工具 `allow`、写入工具 `confirm`（按 hub `readOnlyHint`），保留其他工具审批设置
+- `hunyi doctor` 检查托管块、MCP、approvalPolicy 是否缺失或漂移；不直接改写运行中的 `conf.json`
+
+插件包自带的 `cordis.patch.yml` 会装配两行，因此标准安装命令本身就是完整安装过程：
+
+- `hunyi-mempalace`：`@deepseek-ai/dsh-mcp-client`，`streamable-http` 连接 `http://127.0.0.1:8765/mcp`，`on-demand` 工具加载、自动重连、启动失败不阻塞。
+- `hunyi`：本插件，默认启用入口指针、写门禁与本地审计。
+
+只连接本机已有 MemPalace HTTP hub，不启动第二个 stdio 写者。hub 离线不会阻止 dsh 启动。
+
+## 运行时行为
+
+### 入口指针
+
+`systemPrompt.section()` 注入 4 行指针（名称 `hunyi:pointer`，顺序 3050），不复制规则正文。
+
+### 写门禁
+
+- 监听 `tools/pre-execute`，仅处理 `mcp__mempalace__*`。
+- 只读白名单从 hub 的 `tools/list` 动态生成，只信任 `annotations.readOnlyHint === true`；`mcp__mempalace__load_tools` 视为只读。
+- 白名单之外的调用返回 `{ kind: 'ask', reason, displayReason }`；未知工具默认 ask。
+- 保留下游已有的 `deny` / `cancel` / `ask`，不覆盖宿主其他策略。
+- 刷新失败时保留 last-known-good 缓存；从未加载成功时 fail-closed（ask），由 dsh 审批通道决定是否放行；没有审批服务时由宿主拒绝。
+- 白名单缓存：`$DSH_HOME/hunyi/state/whitelist.json`。
+
+### 本地审计
+
+- 默认路径：`$DSH_HOME/hunyi/logs/YYYY-MM.jsonl`，按月追加，不自动删除。
+- 只记录元数据：`ts`、`agent`、`session`、`tool`、`kind`（read/write）、`gate`、`policy`、`result`、`errorCode`、`durationMs`、`target`、`whitelistVersion`。
+- 不记录工具参数正文、对话内容、查询词或 KG 实体内容；`target` 只取安全的 wing/room/source_file/drawer_id 等标识。
+- 写入失败会输出 `[hunyi] 审计日志写入失败...`，不静默吞掉，也不中断工具调用。
+
+## 配置
+
+默认值见 `src/config.js` 与 `index.js` 的 Schemastery schema。可在 profile 的 `cordis.patch.yml` 按 `id: hunyi` 覆盖（注意 dsh 的 patch 会替换整行 `config`，不是深合并）：
+
+- `pointer.enabled` / `pointer.order`
+- `hub.mcpUrl` / `hub.healthUrl` / `hub.timeoutMs` / `hub.whitelistTtlMs` / `hub.whitelistRetryMs`
+- `gate.enabled` / `gate.targetPrefix`
+- `audit.enabled` / `audit.dir`
+
+## 开发与测试
+
+在仓库根目录：
+
+```bash
+npm test
+node bin/hunyi help
+node bin/hunyi install --dry-run
+node bin/hunyi init --dry-run
+node bin/hunyi setup opencode --dry-run
+node bin/hunyi setup siyuan --dry-run
+node bin/hunyi doctor
+node bin/hunyi doctor --json
+```
+
+`doctor` 是只读自检：检查 dsh 版本、profile 插件安装、`--dump-config` 组合配置、hub 健康、白名单版本、审计目录与适配器能力声明，并输出“正常 / 异常 / 盲区”。存在异常时退出码为 1，仅盲区时为 0。

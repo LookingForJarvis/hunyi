@@ -1,0 +1,90 @@
+/**
+ * 浑仪 dsh 插件的核心装配逻辑（不依赖 Schemastery，便于单测）。
+ */
+import { mkdirSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import { AuditLogger } from './audit.js'
+import { normalizeConfig, POINTER_TEXT } from './config.js'
+import { createGate } from './gate.js'
+import { createHubClient } from './hub.js'
+import { hunyiStateDir, resolveDshHome } from './paths.js'
+import { WhitelistProvider } from './whitelist.js'
+
+function writeWhitelistCache(stateDir, entry, logger) {
+  try {
+    mkdirSync(stateDir, { recursive: true })
+    writeFileSync(path.join(stateDir, 'whitelist.json'), `${JSON.stringify(entry, null, 2)}\n`, 'utf8')
+  } catch (error) {
+    logger?.warn?.(`[hunyi] 白名单缓存写入失败（${stateDir}）：${error?.message || String(error)}`)
+  }
+}
+
+/**
+ * 注册入口指针、写门禁与本地审计。
+ * 任何对外部 hub 的访问都是非阻塞的；hub 离线不应阻止宿主启动。
+ */
+export function applyHunyiPlugin(ctx, rawConfig = {}, deps = {}) {
+  const config = normalizeConfig(rawConfig)
+  if (!config.enabled) return null
+
+  const logger = deps.logger || ctx.logger || console
+  const dshHome = deps.dshHome || resolveDshHome(deps.env)
+  const stateDir = deps.stateDir || hunyiStateDir(dshHome)
+
+  const hub = deps.hub || createHubClient({
+    mcpUrl: config.hub.mcpUrl,
+    healthUrl: config.hub.healthUrl,
+    timeoutMs: config.hub.timeoutMs,
+  })
+
+  const whitelist = deps.whitelist || new WhitelistProvider({
+    client: hub,
+    prefix: config.gate.targetPrefix,
+    ttlMs: config.hub.whitelistTtlMs,
+    retryMs: config.hub.whitelistRetryMs,
+    onUpdate: (entry) => writeWhitelistCache(stateDir, entry, logger),
+    onError: (error) => logger?.warn?.(`[hunyi] 读取 hub 工具清单失败：${error?.message || String(error)}`),
+  })
+
+  const audit = deps.audit || new AuditLogger({
+    dshHome,
+    dir: config.audit.dir,
+    logger,
+  })
+
+  const gate = createGate({
+    prefix: config.gate.targetPrefix,
+    gateEnabled: config.gate.enabled,
+    whitelist,
+    audit: config.audit.enabled ? audit : null,
+    logger,
+  })
+
+  if (config.pointer.enabled) {
+    ctx.systemPrompt.section({
+      name: config.pointer.name,
+      order: config.pointer.order,
+      text: POINTER_TEXT,
+    })
+  }
+
+  if (config.gate.enabled || config.audit.enabled) {
+    ctx.on('tools/pre-execute', (exec, next) => gate.preExecute(exec, next))
+  }
+  if (config.audit.enabled) {
+    ctx.on('tools/result', (exec, result) => gate.observeResult(exec, result))
+  }
+
+  // 启动时后台刷新白名单；不 await，hub 离线也不阻塞宿主。
+  if (config.gate.enabled && !deps.whitelist) {
+    void whitelist.refresh().catch(() => {
+      // onError 已记录告警；这里只吞掉后台 Promise 拒绝。
+    })
+  }
+
+  logger?.info?.(
+    `[hunyi] loaded (pointer=${config.pointer.enabled ? 'on' : 'off'}, gate=${config.gate.enabled ? 'on' : 'off'}, audit=${config.audit.enabled ? 'on' : 'off'})`,
+  )
+
+  return { config, hub, whitelist, audit, gate }
+}

@@ -42,9 +42,9 @@
 
 ## 管理命令
 
-- **首次引导**：先用外部命令 `dsh plugin --profile hunyi add ./dsh-hunyi` 安装插件；这是最小引导，不依赖插件自己已运行。
-- `hunyi setup`：检查 dsh 版本与 profile，写入/校验 MCP 配置、提示指针、门禁与审计配置；预览 → 确认 → 执行 → 生成回滚清单。只改带标记的托管块或本插件配置。
-- `hunyi init`：检查 MemPalace hub 健康（`/healthz`）、确认无第二写者、检查 `hunyi/*` 是否齐全；只对缺失 key 提出种子草案，预览 + 确认后写入，不覆盖已有数据。
+- **从零一条命令安装**：`./bin/hunyi install`。先预览并确认；没有 MemPalace 时通过 `uv` 安装（缺 uv 时尝试 Homebrew），没有 hub 时启动本机单写者（macOS 写 LaunchAgent），再用标准命令 `dsh plugin --profile desktop add ./dsh-hunyi` 安装插件，最后只补缺失的 `hunyi/*` 种子并运行 doctor。支持 `--dry-run` 预览与 `--yes` 跳过确认。
+- **仅安装插件（标准命令）**：`dsh plugin --profile desktop add ./dsh-hunyi`（桌面端实际启动的 profile）；隔离验证用 `dsh plugin --profile hunyi add ./dsh-hunyi`。插件包自带的 `cordis.patch.yml` 已装配 MCP、提示指针、门禁与审计，**安装不需要额外配置脚本或 `hunyi setup`**。
+- `hunyi init`：要求 MemPalace hub 已就绪；读取 `wing_hunyi` 已有逻辑 key，只对缺失的 `hunyi/core`、`hunyi/skills/*`、`hunyi/principles`、`hunyi/tools`、`hunyi/projects`、`hunyi/log`、`hunyi/review` 提出种子草案，预览 → 确认 → 写入 → 读回校验，不覆盖已有数据。
 - `hunyi doctor`：默认只读检查 hub、MCP 连接、prompt 指针、门禁白名单版本、适配器清单、日志可写性；输出“正常/异常/盲区”与精确修复建议。`apply` 需确认并保留回滚记录；`probe` 提供可粘贴到新会话的测试用例（读 `hunyi/core`、验证写拦截），不自动开新会话烧 token。
 - `hunyi help`：类似 man/help，给出完整使用示例（新建项目、更新项目、周回顾、给建议、工具维护、doctor）。
 - 管理工具 `bin/hunyi` 并入插件仓库，作为统一入口；后期再考虑 `/hunyi` 斜杠命令。

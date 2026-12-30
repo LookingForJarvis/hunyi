@@ -1,0 +1,12 @@
+{
+  "name": "hunyi-workspace",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "浑仪仓库：dsh 插件、管理命令与测试",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "doctor": "node bin/hunyi doctor",
+    "check:sensitive": "node scripts/check-sensitive.mjs --tree"
+  }
+}
