@@ -1,6 +1,6 @@
 # 浑仪 · 共享 Skill：personal-toolbox
 
-> 逻辑 key：`hunyi/skills/personal-toolbox` · v0.2
+> 逻辑 key：`hunyi/skills/personal-toolbox` · v0.3
 
 ## 定位
 - 管理个人所有工具：知道有哪些工具、怎么用、当前状态；维护工具的个人使用偏好；持续改进工具使用方式与规则；管理工具升级更新。
