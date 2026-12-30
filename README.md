@@ -92,6 +92,24 @@ OpenCode 适配只维护两部分：
 - `ai.agent.approvalPolicy`：按 hub `readOnlyHint` 设置只读工具 `allow`、写入工具 `confirm`，其他工具审批设置保留
 - 能力声明：`inject` + `mcp` + `gate`；`audit` 暂无
 
+#### 从思源同步 tools / projects
+
+`hunyi/tools`、`hunyi/projects` 可以通过固定思源来源自动识别，不需要手工逐条维护：
+
+```bash
+./bin/hunyi sync siyuan --dry-run      # 只读识别 + 预览
+./bin/hunyi sync siyuan                # 预览 → 确认 → 备份 → 写入 → 读回
+./bin/hunyi sync siyuan --only tools   # 只同步工具
+./bin/hunyi sync siyuan --only projects
+```
+
+固定来源：
+
+- **tools**：`/概念笔记(N)/工具/个人工具总管` 的 AttributeView 工具表（按表字段转为 `hunyi/tools` 条目）
+- **projects**：`/项目` 的直接子文档（跳过无正文的目录容器；提取名称、状态、摘要、下一步、卡点、最近更新）
+
+同步只替换带 `来源：思源` 的受管条目，手工维护的条目（如测试项目）保留；写入前备份到 `$DSH_HOME/hunyi/state/backups/sync-siyuan/`，写入后读回校验；不改动思源笔记本身。
+
 适配器工程经验已固化到 [docs/adapter-playbook.md](docs/adapter-playbook.md)。
 
 ## 使用方式
@@ -111,6 +129,8 @@ node bin/hunyi setup opencode --dry-run      # 预览 OpenCode 托管块与写�
 node bin/hunyi setup opencode                # 安装/更新 OpenCode 适配
 node bin/hunyi setup siyuan --dry-run        # 预览思源智能体适配
 node bin/hunyi setup siyuan                  # 安装/更新思源适配
+node bin/hunyi sync siyuan --dry-run         # 预览从思源识别 tools/projects
+node bin/hunyi sync siyuan                   # 同步识别结果到 MemPalace
 node bin/hunyi doctor                        # 自检默认 hunyi profile
 node bin/hunyi doctor --profile desktop      # 自检桌面端 profile
 node bin/hunyi doctor --profile desktop --json
@@ -164,7 +184,7 @@ node bin/hunyi doctor --audit-dir <dir>       # 指定检查的审计目录
 
 写入门禁会自动生效：只读的 MemPalace 工具调用直接放行；非只读调用（写入、更新、删除等）会弹出确认，未确认不会执行。只读白名单来自 hub 的 `tools/list` 与 `readOnlyHint`；白名单不可用时按 fail-closed 处理。
 
-> 当前 v0.1 已具备：入口指针、MemPalace MCP 读取/写门禁、本地审计、`install`/`init`/`setup opencode`/`setup siyuan`/`help`/`doctor`、8 个 `hunyi/*` 种子定义，以及 OpenCode 与思源智能体的托管块 + 原生权限写门禁适配。剩余为真实会话验收、token/拒绝路径实测与发布收尾。
+> 当前 v0.1 已具备：入口指针、MemPalace MCP 读取/写门禁、本地审计、`install`/`init`/`setup opencode`/`setup siyuan`/`sync siyuan`/`help`/`doctor`、8 个 `hunyi/*` 种子定义，以及 OpenCode 与思源智能体的托管块 + 原生权限写门禁适配。剩余为真实会话验收、token/拒绝路径实测与发布收尾。
 
 ## 文档
 

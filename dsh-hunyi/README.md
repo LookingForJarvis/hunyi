@@ -74,6 +74,18 @@ dsh plugin --profile desktop remove dsh-hunyi
 - `ai.agent.approvalPolicy`：只读工具 `allow`、写入工具 `confirm`（按 hub `readOnlyHint`），保留其他工具审批设置
 - `hunyi doctor` 检查托管块、MCP、approvalPolicy 是否缺失或漂移；不直接改写运行中的 `conf.json`
 
+### 从思源同步 tools / projects
+
+```bash
+./bin/hunyi sync siyuan --dry-run      # 只读识别 + 预览
+./bin/hunyi sync siyuan                # 确认后同步到 MemPalace
+./bin/hunyi sync siyuan --only tools   # 或 --only projects
+```
+
+- 固定来源：`/概念笔记(N)/工具/个人工具总管`（AttributeView 工具表）与 `/项目` 直接子文档
+- 只替换带 `来源：思源` 的受管条目，保留手工条目；跳过无正文目录容器
+- 预览 → 确认 → 备份 → 写入 → 读回；不改动思源笔记本身
+
 插件包自带的 `cordis.patch.yml` 会装配两行，因此标准安装命令本身就是完整安装过程：
 
 - `hunyi-mempalace`：`@deepseek-ai/dsh-mcp-client`，`streamable-http` 连接 `http://127.0.0.1:8765/mcp`，`on-demand` 工具加载、自动重连、启动失败不阻塞。

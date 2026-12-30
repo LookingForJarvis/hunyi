@@ -4,6 +4,7 @@
 import { readFileSync } from 'node:fs'
 import { AdapterError, runSetupOpenCode } from './adapters.js'
 import { runSetupSiyuan } from './siyuan.js'
+import { runSyncSiyuan, SyncError } from './siyuan-sync.js'
 import { DEFAULT_PROFILE } from './paths.js'
 import { formatDoctorReport, runDoctor } from './doctor.js'
 import { InitError, runInit } from './init.js'
@@ -26,13 +27,15 @@ const HELP_TEXT = `浑仪（hunyi）— 本地跨 agent 的规则与项目治理
   hunyi init [--yes] [--dry-run] [--hub-url <url>]
   hunyi setup opencode [--yes] [--dry-run] [--remove]
   hunyi setup siyuan [--yes] [--dry-run] [--remove]
+  hunyi sync siyuan [--only tools|projects] [--yes] [--dry-run] [--hub-url <url>]
   hunyi doctor [--profile <name>] [--json] [--hub-url <url>] [--audit-dir <dir>]
 
 选项：
   -p, --profile <name>  dsh profile 名称（install 默认 desktop；其他命令默认 ${DEFAULT_PROFILE}）
   -y, --yes             跳过确认直接执行（仅在你已明确接受预览内容时使用）
   --dry-run             只打印计划/预览，不做任何修改
-  --remove              setup opencode 时移除托管块
+  --remove              setup opencode / siyuan 时移除托管块与受管配置
+  --only <kind>         sync siyuan 只识别 tools 或 projects
   --json                doctor 输出结构化 JSON
   --hub-url <url>       指定 hub 基地址（默认 http://127.0.0.1:8765）
   --audit-dir <dir>     doctor 检查的审计目录（默认 $DSH_HOME/hunyi/logs）
@@ -67,6 +70,14 @@ setup siyuan（思源智能体薄适配 + 写门禁）：
   3. ai.agent.approvalPolicy：只读工具 allow、写入工具 confirm。
   预览 → 确认 → 备份 → 写入 → 读回；--remove 移除托管块、MCP 与受管审批覆盖。
 
+sync siyuan（从思源固定目录/工具表识别并同步到 MemPalace）：
+  - tools：读取固定路径的属性视图《个人工具总管》（/概念笔记(N)/工具/个人工具总管），
+    按字段转换为 hunyi/tools 条目。
+  - projects：读取固定项目目录（默认 /项目）的直接子文档，提取名称/状态/摘要/
+    下一步/卡点/最近更新，写入 hunyi/projects。
+  只替换带「来源：思源」的受管条目，保留手工条目；预览 → 确认 → 备份 → 写入 →
+  读回；不改动思源笔记本身。支持 --dry-run、--yes、--only tools|projects。
+
 doctor（只读自检）：
   检查 dsh CLI 与版本、profile 中的插件安装、MCP 配置组合、hub 健康、
   只读白名单版本、本地审计目录、OpenCode 托管块与 MCP 配置、适配器清单与能力声明。
@@ -87,6 +98,7 @@ function parseArgs(argv) {
     yes: false,
     dryRun: false,
     remove: false,
+    only: undefined,
     extra: [],
     hubUrl: undefined,
     auditDir: undefined,
@@ -108,6 +120,11 @@ function parseArgs(argv) {
       opts.dryRun = true
     } else if (arg === '--remove') {
       opts.remove = true
+    } else if (arg === '--only') {
+      const value = argv[i + 1]
+      if (!value || value.startsWith('-')) throw new Error('--only 需要 tools 或 projects')
+      opts.only = value
+      i += 1
     } else if (arg === '--profile' || arg === '-p') {
       const value = argv[i + 1]
       if (!value || value.startsWith('-')) throw new Error(`${arg} 需要一个 profile 名称`)
@@ -172,12 +189,37 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
     ...(opts.hubUrl ? { hubUrl: opts.hubUrl } : {}),
   }
 
-  if (opts.command !== 'setup' && opts.extra.length > 0) {
+  if (opts.command !== 'setup' && opts.command !== 'sync' && opts.extra.length > 0) {
     stderr.write(`hunyi: 多余参数：${opts.extra.join(' ')}\n运行 hunyi help 查看用法。\n`)
     return 2
   }
 
   try {
+    if (opts.command === 'sync') {
+      const source = opts.extra[0] || 'siyuan'
+      if (opts.extra.length > 1) {
+        stderr.write('hunyi: sync 只支持一个来源参数\n运行 hunyi help 查看用法。\n')
+        return 2
+      }
+      if (source !== 'siyuan') {
+        stderr.write(`hunyi: 未知同步来源：${source}（当前支持 siyuan）\n`)
+        return 2
+      }
+      const result = await runSyncSiyuan({
+        env,
+        stdout,
+        ...(opts.only ? { only: opts.only } : {}),
+        ...(opts.dryRun ? { dryRun: true } : {}),
+        ...(opts.yes ? { yes: true } : {}),
+        ...(opts.hubUrl ? { hubUrl: opts.hubUrl } : {}),
+        ...(io.confirm ? { confirm: io.confirm } : {}),
+        ...(io.input ? { input: io.input } : {}),
+        ...(io.output ? { output: io.output } : {}),
+        ...(io.syncDeps ? { ...io.syncDeps } : {}),
+      })
+      return result.code ?? (result.ok ? 0 : 1)
+    }
+
     if (opts.command === 'setup') {
       const adapter = opts.extra[0] || 'opencode'
       if (opts.extra.length > 1) {
@@ -257,9 +299,16 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
           ? 'hunyi init'
           : opts.command === 'setup'
             ? 'hunyi setup'
-            : 'hunyi doctor'
+            : opts.command === 'sync'
+              ? 'hunyi sync siyuan'
+              : 'hunyi doctor'
     stderr.write(`${label} 执行失败：${error?.message || String(error)}\n`)
-    if (error instanceof InstallError || error instanceof InitError || error instanceof AdapterError) {
+    if (
+      error instanceof InstallError ||
+      error instanceof InitError ||
+      error instanceof AdapterError ||
+      error instanceof SyncError
+    ) {
       return 1
     }
     return 2
