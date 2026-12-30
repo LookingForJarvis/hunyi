@@ -6,13 +6,23 @@
 
 ## 安装
 
-在 `hunyi-source` 仓库根目录执行（外部命令完成最小引导）：
+使用 dsh 标准插件命令即可，不需要额外安装脚本。先确保 `dsh` 在 PATH 中（例如将桌面端 CLI 链接到 `~/.local/bin/dsh`），然后在 `hunyi-source` 仓库根目录执行：
 
 ```bash
+# 桌面端实际使用的 profile
+dsh plugin --profile desktop add ./dsh-hunyi
+
+# 仅隔离验证时使用独立 profile
 dsh plugin --profile hunyi add ./dsh-hunyi
 ```
 
-`cordis.patch.yml` 会装配两行：
+安装或更新后重启 dsh 桌面端。卸载/回滚：
+
+```bash
+dsh plugin --profile desktop remove dsh-hunyi
+```
+
+插件包自带的 `cordis.patch.yml` 会装配两行，因此标准安装命令本身就是完整安装过程：
 
 - `hunyi-mempalace`：`@deepseek-ai/dsh-mcp-client`，`streamable-http` 连接 `http://127.0.0.1:8765/mcp`，`on-demand` 工具加载、自动重连、启动失败不阻塞。
 - `hunyi`：本插件，默认启用入口指针、写门禁与本地审计。

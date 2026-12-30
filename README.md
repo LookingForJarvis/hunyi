@@ -12,6 +12,23 @@ node bin/hunyi help      # 管理命令帮助
 node bin/hunyi doctor    # 只读自检：插件、MCP、hub、白名单、审计、适配器
 ```
 
+### 安装 dsh 插件（标准命令）
+
+`dsh-hunyi` 是标准 dsh 组合包，安装只需要 dsh 自带命令，不需要额外配置脚本：
+
+```bash
+# 在仓库根目录；dsh 已在 PATH（~/.local/bin/dsh）
+dsh plugin --profile desktop add ./dsh-hunyi
+
+# 检查安装
+node bin/hunyi doctor --profile desktop
+```
+
+- 桌面端实际启动的是 `desktop` profile；隔离验证时也可以用 `dsh plugin --profile hunyi add ./dsh-hunyi`。
+- 插件包自带的 `cordis.patch.yml` 已包含 MemPalace MCP、入口指针、写门禁与审计配置，安装即生效；`hunyi setup` 不需要参与安装。
+- 安装或更新后重启一次 dsh 桌面端。
+- 卸载/回滚：`dsh plugin --profile desktop remove dsh-hunyi`。
+
 ## 文档
 
 设计文档采用渐进式展开，先读入口页，再按任务读对应专题：
