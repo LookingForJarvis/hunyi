@@ -5,12 +5,13 @@
  * 只保留：时间、agent、session、工具名、读写类别、门禁映射、结果、耗时、目标 key。
  * 绝不写入工具参数、命令、对话正文或结果文本。
  */
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, readdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
-import { auditFilePath } from './audit.js'
-import { resolveDshHome } from './paths.js'
+import { auditErrorMarkerPath, monthKey, sanitizeAuditEntry } from './audit.js'
+import { ensurePrivateDir, writePrivateFile } from './fs-util.js'
+import { resolveAuditDirForCli, resolveDshHome } from './paths.js'
 import { siyuanPaths } from './siyuan.js'
 
 export class AuditImportError extends Error {
@@ -87,34 +88,58 @@ export function classifyMempalaceToolKind(nameOrRaw, readOnlyTools) {
     if (set.has(name)) return 'read'
   }
   if (KNOWN_READ_ONLY.has(name)) return 'read'
-  const suffix = name.replace(/^mempalace_/, '')
-  if (/(?:^|_)(get|list|search|read|status|query|stats|timeline|check|taxonomy|load)(?:_|$)/.test(suffix)) return 'read'
+  // 未知工具默认按写入处理（fail-closed），不按名称子串猜只读，避免未来写工具被误记。
   return 'write'
+}
+
+function safeTargetSegment(value, maxLength = 80) {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > maxLength) return undefined
+  if (trimmed.includes('..') || trimmed.startsWith('/') || trimmed.startsWith('\\')) return undefined
+  return /^[\p{L}\p{N}_.:/-]+$/u.test(trimmed) ? trimmed : undefined
 }
 
 function extractTargetFromInput(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined
-  if (typeof input.drawer_id === 'string' && input.drawer_id) return `drawer:${input.drawer_id}`
-  if (typeof input.wing === 'string' && input.wing) return `wing:${input.wing}`
+  if (typeof input.drawer_id === 'string' && input.drawer_id) {
+    const id = safeTargetSegment(input.drawer_id, 120)
+    return id ? `drawer:${id}` : undefined
+  }
+  if (typeof input.wing === 'string' && input.wing) {
+    const wing = safeTargetSegment(input.wing)
+    return wing ? `wing:${wing}` : undefined
+  }
   return undefined
 }
 
+function normalizeSessionId(value) {
+  if (typeof value === 'string') return value.trim() || null
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  return null
+}
+
 function baseExternalEntry({ agent, session, tsMs, rawTool, kind, result, target, durationMs, entryId }) {
+  const ts = Number(tsMs)
+  if (!Number.isFinite(ts) || ts <= 0 || ts > 8.64e15) return null
+  const tool = normalizeMempalaceToolName(rawTool)
+  if (!tool) return null
   const entry = {
-    ts: new Date(tsMs).toISOString(),
+    ts: new Date(ts).toISOString(),
     agent,
-    session: session || null,
-    tool: normalizeMempalaceToolName(rawTool),
+    session: normalizeSessionId(session),
+    tool,
     kind,
     gate: kind === 'read' ? 'allow' : 'ask',
     policy: kind === 'read' ? 'readonly' : 'write',
     result,
     imported: true,
-    entryId,
+    entryId: typeof entryId === 'string' ? entryId : String(entryId || ''),
   }
+  if (!entry.entryId) return null
   if (target) entry.target = target
   if (Number.isFinite(durationMs) && durationMs >= 0) entry.durationMs = Math.round(durationMs)
-  return entry
+  return sanitizeAuditEntry(entry)
 }
 
 export function parseOpenCodeToolPart(row, options = {}) {
@@ -132,13 +157,13 @@ export function parseOpenCodeToolPart(row, options = {}) {
   else if (/deny|reject/.test(status)) result = 'denied'
 
   const created = Number(data.time?.created ?? row.time_created)
-  if (!Number.isFinite(created) || created <= 0) return null
+  if (!Number.isFinite(created) || created <= 0 || created > 8.64e15) return null
   const completed = Number(data.time?.completed)
   const durationMs = Number.isFinite(completed) && completed >= created ? completed - created : undefined
-  const callId = data.id || row.call_id || `${row.message_id || ''}:${row.ordinal ?? ''}`
+  const callId = data.id || row.call_id || row.rowid || `${row.message_id ?? ''}:${row.ordinal ?? ''}:${created}`
   const kind = classifyMempalaceToolKind(rawName, options.readOnlyTools)
   const target = extractTargetFromInput(state.input)
-  const entryId = `opencode:${row.session_id}:${callId}`
+  const entryId = `opencode:${normalizeSessionId(row.session_id) || 'unknown'}:${callId}`
   return baseExternalEntry({
     agent: 'opencode',
     session: row.session_id,
@@ -166,7 +191,7 @@ export function resolveOpenCodeDb(env = process.env, explicit) {
 }
 
 function queryOpenCodeRowsViaCli(dbPath, sinceMs, untilMs) {
-  const sql = `SELECT session_id, time_created, data FROM session_part WHERE type = 'tool' AND time_created >= ${Math.trunc(sinceMs)} AND time_created <= ${Math.trunc(untilMs)}`
+  const sql = `SELECT rowid AS rowid, session_id, time_created, data FROM session_part WHERE type = 'tool' AND time_created >= ${Math.trunc(sinceMs)} AND time_created <= ${Math.trunc(untilMs)}`
   const result = spawnSync('sqlite3', ['-readonly', '-json', dbPath, sql], {
     encoding: 'utf8',
     timeout: 15000,
@@ -185,7 +210,7 @@ async function queryOpenCodeRows(dbPath, sinceMs, untilMs) {
     const db = new DatabaseSync(dbPath, { readOnly: true })
     try {
       const stmt = db.prepare(
-        "SELECT session_id, time_created, data FROM session_part WHERE type = 'tool' AND time_created >= ? AND time_created <= ?",
+        "SELECT rowid AS rowid, session_id, time_created, data FROM session_part WHERE type = 'tool' AND time_created >= ? AND time_created <= ?",
       )
       return stmt.all(Math.trunc(sinceMs), Math.trunc(untilMs)).map((row) => ({ ...row }))
     } finally {
@@ -214,8 +239,15 @@ export async function collectOpenCodeAuditEntries(options = {}) {
   }
   const entries = []
   const seen = new Set()
+  const warnings = []
   for (const row of rows) {
-    const entry = parseOpenCodeToolPart(row, options)
+    let entry
+    try {
+      entry = parseOpenCodeToolPart(row, options)
+    } catch (error) {
+      warnings.push(`跳过异常 OpenCode 会话行：${error?.message || String(error)}`)
+      continue
+    }
     if (!entry || seen.has(entry.entryId)) continue
     const ts = Date.parse(entry.ts)
     if (!Number.isFinite(ts) || ts < sinceMs || ts > untilMs) continue
@@ -223,7 +255,7 @@ export async function collectOpenCodeAuditEntries(options = {}) {
     entries.push(entry)
   }
   entries.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts))
-  return { entries, dbPath, exists: true, warnings: [] }
+  return { entries, dbPath, exists: true, warnings }
 }
 
 export function resolveSiyuanSessionsDir(env = process.env, explicit) {
@@ -276,14 +308,16 @@ export function collectSiyuanAuditEntries(options = {}) {
     } catch {
       continue
     }
-    const sessionId = session?.id || dir
-    for (const item of Array.isArray(session?.entries) ? session.entries : []) {
+    const sessionId = normalizeSessionId(session?.id) || normalizeSessionId(dir) || 'unknown'
+    const sessionEntries = Array.isArray(session?.entries) ? session.entries : []
+    for (const [entryIndex, item] of sessionEntries.entries()) {
       const tsRaw = Number(item?.timestamp)
       if (!Number.isFinite(tsRaw) || tsRaw < sinceMs || tsRaw > untilMs) continue
-      for (const toolCall of Array.isArray(item?.toolCalls) ? item.toolCalls : []) {
+      const toolCalls = Array.isArray(item?.toolCalls) ? item.toolCalls : []
+      for (const [callIndex, toolCall] of toolCalls.entries()) {
         const rawName = toolCall?.name
         if (!isMempalaceToolName(rawName)) continue
-        const callId = toolCall?.id || item?.id || `${dir}:${entries.length}`
+        const callId = toolCall?.id || item?.id || `${dir}:${entryIndex}:${callIndex}`
         const entryId = `siyuan:${sessionId}:${callId}`
         if (seen.has(entryId)) continue
         const kind = classifyMempalaceToolKind(rawName, options.readOnlyTools)
@@ -301,6 +335,7 @@ export function collectSiyuanAuditEntries(options = {}) {
           durationMs: undefined,
           entryId,
         })
+        if (!entry) continue
         seen.add(entryId)
         entries.push(entry)
       }
@@ -327,8 +362,14 @@ export async function collectExternalAuditEntries(options = {}) {
   }
 }
 
-export function readImportedEntryIds(dshHome) {
-  const logDir = path.join(dshHome, 'hunyi', 'logs')
+export function readImportedEntryIds(dshHome, options = {}) {
+  const logDir = resolveAuditDirForCli({
+    env: options.env,
+    dshHome,
+    explicit: options.auditDir,
+    configured: options.auditDirConfig,
+    profile: options.profile,
+  })
   const ids = new Set()
   if (!existsSync(logDir)) return ids
   let files = []
@@ -355,6 +396,81 @@ export function readImportedEntryIds(dshHome) {
 /**
  * 导入外部会话元数据到本地审计 JSONL；按 entryId 幂等去重。
  */
+/**
+ * 把已构造好的外部审计元数据条目按月份追加到本地审计目录（0600/0700）。
+ * 失败时写 audit-error marker 并抛出 AuditImportError。
+ */
+export function appendAuditEntries(dshHome, entries, options = {}) {
+  const env = options.env || process.env
+  const now = options.now || new Date()
+  const logDir = options.logDir || resolveAuditDirForCli({
+    env,
+    dshHome,
+    explicit: options.auditDir,
+    configured: options.auditDirConfig,
+    profile: options.profile,
+  })
+  const files = []
+  if (!Array.isArray(entries) || entries.length === 0) {
+    return { files, file: null, logDir }
+  }
+  const validEntries = []
+  let skipped = 0
+  for (const entry of entries) {
+    const sanitized = sanitizeAuditEntry(entry)
+    if (sanitized) validEntries.push(sanitized)
+    else skipped += 1
+  }
+  if (validEntries.length === 0) {
+    return { files, file: null, logDir, skipped }
+  }
+  const byMonth = new Map()
+  for (const entry of validEntries) {
+    const key = monthKey(new Date(entry.ts))
+    if (!byMonth.has(key)) byMonth.set(key, [])
+    byMonth.get(key).push(entry)
+  }
+  try {
+    for (const [month, monthEntries] of [...byMonth.entries()].sort()) {
+      const target = path.join(logDir, `${month}.jsonl`)
+      ensurePrivateDir(logDir)
+      appendFileSync(target, `${monthEntries.map((entry) => JSON.stringify(entry)).join('\n')}\n`, {
+        encoding: 'utf8',
+        mode: 0o600,
+      })
+      try {
+        chmodSync(target, 0o600)
+      } catch {
+        // ignore permission tightening failure
+      }
+      files.push(target)
+    }
+    try {
+      const marker = auditErrorMarkerPath(dshHome)
+      if (existsSync(marker)) unlinkSync(marker)
+    } catch {
+      // marker 清理失败不影响导入结果
+    }
+  } catch (error) {
+    try {
+      writePrivateFile(
+        auditErrorMarkerPath(dshHome),
+        `${JSON.stringify({
+          at: now.toISOString(),
+          file: path.join(logDir, `${monthKey(now)}.jsonl`),
+          dir: logDir,
+          source: 'audit-import',
+          message: error?.message || String(error),
+        }, null, 2)}\n`,
+      )
+    } catch {
+      // ignore marker failure
+    }
+    throw new AuditImportError(`审计导入写入失败（${logDir}）：${error?.message || String(error)}`)
+  }
+  return { files, file: files[0] || null, logDir, skipped }
+}
+
 export async function importExternalAudit(options = {}) {
   const env = options.env || process.env
   const dshHome = options.dshHome || resolveDshHome(env)
@@ -364,8 +480,22 @@ export async function importExternalAudit(options = {}) {
   if (!['all', 'opencode', 'siyuan'].includes(source)) {
     throw new AuditImportError(`未知审计来源：${source}（可选 all / opencode / siyuan）`)
   }
+  const logDir = resolveAuditDirForCli({
+    env,
+    dshHome,
+    explicit: options.auditDir,
+    configured: options.auditDirConfig,
+    profile: options.profile,
+  })
   const collected = await collectExternalAuditEntries({ ...options, env, now, days, source })
-  const existing = options.dedupe === false ? new Set() : readImportedEntryIds(dshHome)
+  const existing = options.dedupe === false
+    ? new Set()
+    : readImportedEntryIds(dshHome, {
+        env,
+        auditDir: options.auditDir,
+        auditDirConfig: options.auditDirConfig,
+        profile: options.profile,
+      })
   const fresh = []
   const counts = { opencode: 0, siyuan: 0 }
   let skipped = 0
@@ -380,16 +510,26 @@ export async function importExternalAudit(options = {}) {
   }
   fresh.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts))
   let file = null
+  let files = []
   if (fresh.length > 0 && options.write !== false) {
-    file = auditFilePath(path.join(dshHome, 'hunyi', 'logs'), now)
-    mkdirSync(path.dirname(file), { recursive: true })
-    appendFileSync(file, `${fresh.map((entry) => JSON.stringify(entry)).join('\n')}\n`, 'utf8')
+    const appended = appendAuditEntries(dshHome, fresh, {
+      env,
+      now,
+      profile: options.profile,
+      auditDir: options.auditDir,
+      auditDirConfig: options.auditDirConfig,
+      logDir,
+    })
+    files = appended.files
+    file = appended.file
   }
   return {
     imported: counts,
     total: fresh.length,
     skipped,
     file,
+    files,
+    logDir,
     warnings: collected.warnings,
     sources: {
       opencode: { dbPath: collected.opencode.dbPath, exists: collected.opencode.exists, count: collected.opencode.entries.length },
@@ -408,16 +548,21 @@ export async function runAuditImport(options = {}) {
   if (!Number.isInteger(days) || days < 1 || days > 365) {
     throw new AuditImportError('--days 必须是 1–365 的整数')
   }
+  const dryRun = Boolean(options.dryRun)
   const result = await importExternalAudit({
     env,
     dshHome,
     now,
     days,
     source: options.source || 'all',
+    ...(options.auditDir ? { auditDir: options.auditDir } : {}),
+    ...(options.auditDirConfig !== undefined ? { auditDirConfig: options.auditDirConfig } : {}),
+    ...(options.profile ? { profile: options.profile } : {}),
     ...(options.dbPath ? { dbPath: options.dbPath } : {}),
     ...(options.sessionsDir ? { sessionsDir: options.sessionsDir } : {}),
+    ...(dryRun ? { write: false } : {}),
   })
-  stdout.write(`外部会话审计导入（最近 ${days} 天，仅元数据，幂等去重）\n`)
+  stdout.write(`外部会话审计导入（最近 ${days} 天，仅元数据，幂等去重${dryRun ? '，dry-run' : ''}）\n`)
   stdout.write(`OpenCode：${result.sources.opencode.exists ? `新增 ${result.imported.opencode} 条（共扫描 ${result.sources.opencode.count} 条 MemPalace 调用）` : `未找到会话库（${result.sources.opencode.dbPath || '未配置'}），跳过`}\n`)
   stdout.write(`思源：${result.sources.siyuan.exists ? `新增 ${result.imported.siyuan} 条（共扫描 ${result.sources.siyuan.count} 条 MemPalace 调用）` : `未找到会话目录（${result.sources.siyuan.sessionsDir || '未配置'}），跳过`}\n`)
   if (result.skipped > 0) stdout.write(`已存在，跳过 ${result.skipped} 条。\n`)
@@ -425,6 +570,7 @@ export async function runAuditImport(options = {}) {
     for (const warning of result.warnings) stdout.write(`警告：${warning}\n`)
   }
   if (result.file) stdout.write(`已追加到本地审计：${result.file}\n`)
+  if (dryRun) stdout.write('\n[dry-run] 未写入任何本地审计数据。\n')
   stdout.write('说明：只导入时间、工具名、读写类别、门禁映射、结果、耗时与目标 key，不导入参数或对话正文。\n')
   return { ok: true, code: 0, ...result }
 }

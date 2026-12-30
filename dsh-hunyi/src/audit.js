@@ -2,11 +2,47 @@
  * 本地审计日志：按月追加 JSONL，只记元数据，不记对话正文/工具参数内容。
  * 默认位置：$DSH_HOME/hunyi/logs/YYYY-MM.jsonl
  */
-import { appendFileSync, mkdirSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, unlinkSync } from 'node:fs'
 import path from 'node:path'
-import { auditDirFromConfig, resolveDshHome } from './paths.js'
+import { ensurePrivateDir, writePrivateFile } from './fs-util.js'
+import { hunyiStateDir, resolveAuditDir, resolveDshHome } from './paths.js'
 
 const FORBIDDEN_ENTRY_KEYS = new Set(['content', 'arguments', 'query', 'prompt', 'messages', 'metadata'])
+export const ALLOWED_ENTRY_KEYS = new Set([
+  'ts',
+  'agent',
+  'session',
+  'tool',
+  'kind',
+  'gate',
+  'policy',
+  'result',
+  'errorCode',
+  'durationMs',
+  'target',
+  'whitelistVersion',
+  'entryId',
+  'imported',
+])
+
+export function sanitizeAuditEntry(entry) {
+  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null
+  const out = {}
+  for (const key of ALLOWED_ENTRY_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(entry, key) && entry[key] !== undefined) out[key] = entry[key]
+  }
+  if (typeof out.ts !== 'string' || !Number.isFinite(Date.parse(out.ts))) return null
+  if (typeof out.tool !== 'string' || !out.tool) return null
+  for (const field of ['agent', 'session', 'gate', 'policy', 'result', 'errorCode', 'target', 'whitelistVersion', 'entryId']) {
+    if (out[field] !== undefined && out[field] !== null && typeof out[field] !== 'string') return null
+  }
+  if (out.kind !== undefined && out.kind !== 'read' && out.kind !== 'write' && out.kind !== 'unknown') return null
+  if (out.durationMs !== undefined && (typeof out.durationMs !== 'number' || !Number.isFinite(out.durationMs) || out.durationMs < 0)) {
+    return null
+  }
+  if (out.imported !== undefined && typeof out.imported !== 'boolean') return null
+  return out
+}
 
 export function monthKey(date = new Date()) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
@@ -55,6 +91,10 @@ export function buildAuditEntry(exec, result, state, options = {}) {
   return entry
 }
 
+export function auditErrorMarkerPath(dshHome) {
+  return path.join(hunyiStateDir(dshHome), 'audit-error.json')
+}
+
 export class AuditLogger {
   /**
    * @param {object} options
@@ -64,28 +104,70 @@ export class AuditLogger {
    * @param {{ error?: Function, warn?: Function }} [options.logger]
    */
   constructor(options = {}) {
-    this.dshHome = options.dshHome || resolveDshHome()
-    this.dir = auditDirFromConfig(this.dshHome, options.dir)
+    this.dshHome = options.dshHome || resolveDshHome(options.env)
+    // 与 CLI 统一：显式 dir 视为插件配置 audit.dir；HUNYI_AUDIT_DIR 可覆盖它。
+    this.dir = resolveAuditDir({
+      env: options.env || process.env,
+      dshHome: this.dshHome,
+      explicit: options.explicitDir,
+      configured: options.dir,
+    })
     this.now = options.now || (() => new Date())
     this.logger = options.logger || console
     this.lastError = null
+    this.errorMarker = options.errorMarker || auditErrorMarkerPath(this.dshHome)
   }
 
   get logDir() {
     return this.dir
   }
 
-  append(entry) {
-    const date = this.now()
-    const file = auditFilePath(this.dir, date)
-    const line = `${JSON.stringify(entry)}\n`
+  clearErrorMarker() {
     try {
-      mkdirSync(this.dir, { recursive: true })
-      appendFileSync(file, line, 'utf8')
+      if (existsSync(this.errorMarker)) unlinkSync(this.errorMarker)
+    } catch {
+      // 清理失败不影响主流程；marker 只是 doctor 告警的辅助状态。
+    }
+  }
+
+  writeErrorMarker(date, file, error) {
+    try {
+      writePrivateFile(
+        this.errorMarker,
+        `${JSON.stringify({
+          at: date.toISOString(),
+          file,
+          dir: this.dir,
+          message: error.message,
+        }, null, 2)}\n`,
+      )
+    } catch {
+      // 写入 marker 失败时仍保留显式日志与 lastError。
+    }
+  }
+
+  append(entry) {
+    let date = new Date()
+    let file = auditFilePath(this.dir, date)
+    try {
+      date = this.now()
+      file = auditFilePath(this.dir, date)
+      const sanitized = sanitizeAuditEntry(entry)
+      if (!sanitized) throw new Error('审计记录缺少有效元数据字段')
+      const line = `${JSON.stringify(sanitized)}\n`
+      ensurePrivateDir(this.dir)
+      appendFileSync(file, line, { encoding: 'utf8', mode: 0o600 })
+      try {
+        chmodSync(file, 0o600)
+      } catch {
+        // ignore permission tightening failure
+      }
       this.lastError = null
+      this.clearErrorMarker()
       return { ok: true, file }
     } catch (error) {
       this.lastError = error instanceof Error ? error : new Error(String(error))
+      this.writeErrorMarker(date, file, this.lastError)
       const message = `[hunyi] 审计日志写入失败（${file}）：${this.lastError.message}`
       // 显式报错，不静默吞掉；tools/result 观察者不应中断主流程。
       try {

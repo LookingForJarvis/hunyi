@@ -106,6 +106,8 @@ test('MemPalace 把 source_file 存为 basename 时仍能从正文识别逻辑 k
   assert.ok(!plan.missing.some((seed) => seed.key === 'hunyi/skills/personal-toolbox'))
 })
 
+const WRITERS = { available: true, hubCount: 1, stdioCount: 0, ok: true }
+
 test('runInit 只写入缺失 key，保留已有数据并读回校验', async () => {
   const temp = mkdtempSync(path.join(os.tmpdir(), 'hunyi-init-'))
   const hub = createMockHub({ initialDrawers: [{ sourceFile: 'core', room: 'core', content: '# existing core' }] })
@@ -117,6 +119,7 @@ test('runInit 只写入缺失 key，保留已有数据并读回校验', async ()
     fetchImpl: hub.fetchImpl,
     stdout: out,
     yes: true,
+    writerInspection: WRITERS,
     now: new Date(2026, 0, 1, 0, 0, 0),
   })
   assert.equal(result.ok, true)
@@ -145,6 +148,7 @@ test('runInit dry-run 和未确认时不写入任何数据', async () => {
     stdout: sink(),
     yes: true,
     dryRun: true,
+    writerInspection: WRITERS,
   })
   assert.equal(dry.ok, true)
   assert.equal(dry.wrote, false)
@@ -157,6 +161,7 @@ test('runInit dry-run 和未确认时不写入任何数据', async () => {
     fetchImpl: hub.fetchImpl,
     stdout: sink(),
     confirm: async () => false,
+    writerInspection: WRITERS,
   })
   assert.equal(cancel.ok, false)
   assert.equal(cancel.cancelled, true)
@@ -182,6 +187,22 @@ test('重复 key 不被覆盖且会被标出', async () => {
   assert.equal(plan.duplicates.length, 1)
   assert.equal(plan.duplicates[0].key, 'hunyi/tools')
   assert.ok(!plan.missing.some((seed) => seed.key === 'hunyi/tools'))
+})
+
+test('runInit 检测到多个 MemPalace 写者时拒绝继续', async () => {
+  const hub = createMockHub({ initialDrawers: [] })
+  await assert.rejects(
+    () => runInit({
+      env: { DSH_HOME: mkdtempSync(path.join(os.tmpdir(), 'hunyi-init-writers-')) },
+      hubUrl: 'http://127.0.0.1:8765',
+      fetchImpl: hub.fetchImpl,
+      stdout: sink(),
+      yes: true,
+      writerInspection: { available: true, hubCount: 2, stdioCount: 0, ok: false },
+    }),
+    /检测到多个 MemPalace 写者/,
+  )
+  assert.equal(hub.calls.add.length, 0)
 })
 
 test('hub 不可用时 init 给出明确错误', async () => {

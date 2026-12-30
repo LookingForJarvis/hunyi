@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -7,6 +8,7 @@ import { sink } from './helpers/mock-hub.mjs'
 import {
   collectAuditEntries,
   formatAuditSummary,
+  mergeAuditEntries,
   runReview,
   summarizeAudit,
 } from '../dsh-hunyi/src/review.js'
@@ -83,6 +85,15 @@ function makeFixture(options = {}) {
         if (!drawer) return reply({ isError: true, content: [{ type: 'text', text: 'not found' }] })
         drawer.content = args.content
         return reply({ content: [{ type: 'text', text: JSON.stringify({ success: true, drawer_id: drawer.id }) }] })
+      }
+      if (name === 'mempalace_add_drawer') {
+        const existing = [...drawers.values()].find((drawer) => drawer.key === args.source_file)
+        if (existing) {
+          return reply({ content: [{ type: 'text', text: JSON.stringify({ success: true, reason: 'already_exists', drawer_id: existing.id }) }] })
+        }
+        const id = `drawer-${nextId++}`
+        drawers.set(id, { id, key: args.source_file, content: args.content })
+        return reply({ content: [{ type: 'text', text: JSON.stringify({ success: true, drawer_id: id }) }] })
       }
     }
     throw new Error(`unexpected call ${message.method}`)
@@ -426,6 +437,10 @@ test('applyUpgradeProposals 逐项确认、备份、读回并在 review 记录�
   })
   assert.equal(second.changed, true)
   assert.equal(fx.keyToDrawer('hunyi/principles').content, newPrinciples)
+  // 同日第二次 apply 不应覆盖之前的应用记录
+  const reviewAfterSecond = fx.keyToDrawer('hunyi/review').content
+  assert.match(reviewAfterSecond, /已应用：apply-core → hunyi\/core/)
+  assert.match(reviewAfterSecond, /已应用：apply-principles → hunyi\/principles/)
   const again = await applyUpgradeProposals({
     env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, now, proposalFile, id: 'apply-principles', yes: true, stdout: sink(),
   })
@@ -441,4 +456,188 @@ test('applyUpgradeProposals 逐项确认、备份、读回并在 review 记录�
     () => applyUpgradeProposals({ env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, now, proposalFile: onlySuggest, stdout: sink() }),
     /没有带 apply 的提案/,
   )
+})
+
+test('applyUpgradeProposals 支持新建 hunyi/skills/<name>、备份不覆盖与 sha256 校验', async () => {
+  const fx = makeFixture({
+    auditLines: SAMPLE_AUDIT,
+    seeds: {
+      'hunyi/principles': '# 浑仪 · 原则（hunyi/principles）\n\n## 条目\n（暂无经确认的原则条目）\n',
+    },
+  })
+  const now = new Date(2026, 11, 31, 12, 0, 0)
+  const file = path.join(fx.root, 'apply-more.json')
+  const sameTargetContent = '# 浑仪 · 原则（hunyi/principles）\n\n## 条目\n\n### P-9 · 新原则\n- 原文：测试\n'
+  writeFileSync(file, JSON.stringify({
+    proposals: [
+      {
+        id: 'new-skill',
+        source: '测试',
+        finding: '新增 skill',
+        proposal: '创建新 skill',
+        diff: '新增 hunyi/skills/new-skill',
+        risk: '低',
+        apply: {
+          key: 'hunyi/skills/new-skill',
+          content: '# 浑仪 · 共享 Skill：new-skill\n\n> 逻辑 key：`hunyi/skills/new-skill`\n',
+        },
+      },
+      {
+        id: 'first-principles',
+        source: '测试',
+        finding: '更新原则',
+        proposal: '更新原则条目',
+        diff: '新增一条',
+        risk: '低',
+        apply: { key: 'hunyi/principles', content: sameTargetContent },
+      },
+      {
+        id: 'second-principles',
+        source: '测试',
+        finding: '再次更新原则',
+        proposal: '再次更新原则条目',
+        diff: '再新增一条',
+        risk: '低',
+        apply: { key: 'hunyi/principles', content: `${sameTargetContent}\n### P-10 · 再一条\n- 原文：再次\n` },
+      },
+    ],
+  }))
+  const out = sink()
+  const result = await applyUpgradeProposals({
+    env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, now, proposalFile: file, yes: true, stdout: out,
+  })
+  assert.equal(result.changed, true)
+  assert.equal(result.applied.length, 3)
+  assert.equal(fx.keyToDrawer('hunyi/skills/new-skill')?.content.includes('new-skill'), true)
+  const principleBackups = result.applied
+    .filter((item) => item.key === 'hunyi/principles')
+    .map((item) => item.backup)
+  assert.equal(principleBackups.length, 2)
+  assert.notEqual(principleBackups[0], principleBackups[1])
+  assert.equal(new Set(principleBackups).size, 2)
+  for (const backup of principleBackups) assert.equal(existsSync(backup), true)
+  assert.equal(readFileSync(principleBackups[0], 'utf8'), SEEDS['hunyi/principles'])
+  assert.match(out.text, /新条目/)
+
+  // sha256 不匹配时中止
+  const hashFile = path.join(fx.root, 'apply-hash.json')
+  writeFileSync(hashFile, JSON.stringify([{
+    id: 'hash-check',
+    source: 's',
+    finding: 'f',
+    proposal: 'p',
+    diff: 'd',
+    risk: '低',
+    apply: { key: 'hunyi/principles', content: '新内容\n', sha256: '0'.repeat(64) },
+  }]))
+  await assert.rejects(
+    () => applyUpgradeProposals({ env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, now, proposalFile: hashFile, yes: true, stdout: sink() }),
+    /apply\.content 与 apply\.sha256 不匹配/,
+  )
+})
+
+test('applyUpgradeProposals sha256 校验 apply.content（更新与新建正例 + 逻辑 key 头校验）', async () => {
+  const fx = makeFixture()
+  const now = new Date(2026, 11, 31, 12, 0, 0)
+  const newPrinciples = `${SEEDS['hunyi/principles'].trimEnd()}\n### P-2 · 带哈希\n`
+  const newSkill = '# 浑仪 · 共享 Skill：hash-skill\n\n> 逻辑 key：`hunyi/skills/hash-skill`\n'
+  const hash = (text) => createHash('sha256').update(text, 'utf8').digest('hex')
+  const file = path.join(fx.root, 'apply-sha-positive.json')
+  writeFileSync(file, JSON.stringify([
+    {
+      id: 'update-with-sha',
+      source: 's', finding: 'f', proposal: 'p', diff: 'd', risk: '低',
+      apply: { key: 'hunyi/principles', content: newPrinciples, sha256: hash(newPrinciples) },
+    },
+    {
+      id: 'create-with-sha',
+      source: 's', finding: 'f', proposal: 'p', diff: 'd', risk: '低',
+      apply: { key: 'hunyi/skills/hash-skill', content: newSkill, sha256: hash(newSkill) },
+    },
+  ]))
+  const result = await applyUpgradeProposals({
+    env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, now, proposalFile: file, yes: true, stdout: sink(),
+  })
+  assert.equal(result.applied.length, 2)
+  assert.equal(fx.keyToDrawer('hunyi/principles').content, newPrinciples)
+  assert.equal(fx.keyToDrawer('hunyi/skills/hash-skill').content, newSkill)
+
+  // 新建 skill 缺少逻辑 key 头时拒绝（否则 MemPalace basename 存储后无法检索）
+  const badSkill = path.join(fx.root, 'apply-no-key.json')
+  writeFileSync(badSkill, JSON.stringify([{
+    id: 'create-no-header',
+    source: 's', finding: 'f', proposal: 'p', diff: 'd', risk: '低',
+    apply: { key: 'hunyi/skills/no-header', content: '# 没有逻辑 key 头\n' },
+  }]))
+  await assert.rejects(
+    () => applyUpgradeProposals({ env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, now, proposalFile: badSkill, yes: true, stdout: sink() }),
+    /逻辑 key/,
+  )
+  // 新建 skill 的逻辑 key 与目标 key 不一致时拒绝
+  const mismatchedSkill = path.join(fx.root, 'apply-mismatch-key.json')
+  writeFileSync(mismatchedSkill, JSON.stringify([{
+    id: 'create-mismatch',
+    source: 's', finding: 'f', proposal: 'p', diff: 'd', risk: '低',
+    apply: { key: 'hunyi/skills/skill-a', content: '# 浑仪\n\n> 逻辑 key：`hunyi/skills/skill-b`\n' },
+  }]))
+  await assert.rejects(
+    () => applyUpgradeProposals({ env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, now, proposalFile: mismatchedSkill, yes: true, stdout: sink() }),
+    /与目标 key 不一致/,
+  )
+
+  // 多提案中途失败时写失败回执并保留已应用项
+  const partial = path.join(fx.root, 'apply-partial-fail.json')
+  writeFileSync(partial, JSON.stringify([
+    {
+      id: 'first-ok',
+      source: 's', finding: 'f', proposal: 'p', diff: 'd', risk: '低',
+      apply: { key: 'hunyi/principles', content: `${newPrinciples}\n### P-3 · 已应用\n` },
+    },
+    {
+      id: 'second-fail',
+      source: 's', finding: 'f', proposal: 'p', diff: 'd', risk: '低',
+      apply: { key: 'hunyi/principles', content: 'x\n', sha256: '0'.repeat(64) },
+    },
+  ]))
+  await assert.rejects(
+    () => applyUpgradeProposals({ env: fx.env, dshHome: fx.dshHome, fetchImpl: fx.fetchImpl, now, proposalFile: partial, yes: true, stdout: sink() }),
+    /失败回执/,
+  )
+  const receiptsDir = path.join(fx.dshHome, 'hunyi', 'state', 'receipts')
+  assert.ok(readdirSync(receiptsDir).some((name) => name.startsWith('upgrade-apply-failed-')))
+})
+
+test('mergeAuditEntries 保留多条无 entryId 本地记录，仅按 entryId 去重追加 fresh', () => {
+  const base = [
+    { ts: '2026-12-31T10:00:00.000Z', tool: 'local-a', kind: 'read' },
+    { ts: '2026-12-31T10:01:00.000Z', tool: 'local-b', kind: 'write' },
+    { ts: '2026-12-31T10:02:00.000Z', tool: 'imported-1', kind: 'read', entryId: 'e1' },
+  ]
+  const fresh = [
+    { ts: '2026-12-31T10:03:00.000Z', tool: 'imported-2', kind: 'write', entryId: 'e2' },
+    { ts: '2026-12-31T10:04:00.000Z', tool: 'imported-dup', kind: 'write', entryId: 'e1' },
+  ]
+  const merged = mergeAuditEntries(base, fresh)
+  assert.equal(merged.length, 4)
+  assert.deepEqual(merged.map((entry) => entry.tool), ['local-a', 'local-b', 'imported-1', 'imported-2'])
+  assert.equal(merged.some((entry) => entry.tool === 'imported-dup'), false)
+})
+
+test('collectAuditEntries 清洗损坏/异常字段行，summarizeAudit 不受原型键污染', () => {
+  const fx = makeFixture({
+    auditLines: [
+      JSON.stringify({ ts: '2026-12-31T10:00:00.000Z', tool: 123, kind: 'read' }),
+      JSON.stringify({ ts: '2026-12-31T10:01:00.000Z', tool: 'mcp__mempalace__mempalace_status', kind: 'read', gate: 'constructor', result: 'toString' }),
+      '{"ts":"2026-12-31T10:02:00.000Z","tool":"x","kind":"write","gate":"ask","result":"ok","content":"secret"}',
+    ],
+  })
+  const now = new Date('2026-12-31T12:00:00.000Z')
+  const collected = collectAuditEntries({ dshHome: fx.dshHome, now, days: 7 })
+  assert.equal(collected.entries.length, 2)
+  assert.equal(collected.skipped, 1)
+  assert.equal('content' in collected.entries[1], false)
+  const stats = summarizeAudit(collected.entries)
+  assert.equal(stats.gate.ask, 1)
+  assert.equal(stats.result.ok, 1)
+  assert.match(formatAuditSummary(stats), /高频工具/)
 })

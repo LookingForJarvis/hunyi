@@ -16,16 +16,64 @@ export function createGate(options = {}) {
   const now = options.now || (() => Date.now())
   const tracker = new Map()
 
+  const trackerTtlMs = options.trackerTtlMs ?? 10 * 60 * 1000
+  const trackerMax = options.trackerMax ?? 500
+  let fallbackSeq = 0
+
+  function pruneTracker(at = now()) {
+    for (const [key, state] of tracker.entries()) {
+      if (at - state.startedAt > trackerTtlMs) tracker.delete(key)
+    }
+    while (tracker.size > trackerMax) {
+      const oldest = tracker.keys().next().value
+      if (oldest === undefined) break
+      tracker.delete(oldest)
+    }
+  }
+
+  function trackerKey(exec) {
+    if (exec?.callId !== undefined && exec?.callId !== null) return String(exec.callId)
+    if (!exec || typeof exec !== 'object') return null
+    if (!exec.__hunyiFallbackKey) {
+      fallbackSeq += 1
+      try {
+        Object.defineProperty(exec, '__hunyiFallbackKey', {
+          value: `call-${fallbackSeq}`,
+          enumerable: false,
+          configurable: true,
+        })
+      } catch {
+        return null
+      }
+    }
+    return exec.__hunyiFallbackKey
+  }
+
   function remember(exec, state) {
     if (!audit) return
-    if (exec && exec.callId !== undefined && exec.callId !== null) {
-      tracker.set(String(exec.callId), state)
-    }
+    const key = trackerKey(exec)
+    if (key === null) return
+    pruneTracker(state.startedAt)
+    tracker.set(key, state)
   }
 
   async function preExecute(exec, next) {
     const downstream = await next()
+    const downstreamKind = downstream && typeof downstream === 'object' && typeof downstream.kind === 'string'
+      ? downstream.kind
+      : 'allow'
     if (typeof exec?.name !== 'string' || !exec.name.startsWith(prefix)) {
+      return downstream
+    }
+
+    if (downstreamKind !== 'allow') {
+      const startedAt = now()
+      remember(exec, {
+        kind: 'unknown',
+        gate: downstreamKind,
+        policy: 'downstream',
+        startedAt,
+      })
       return downstream
     }
 
@@ -48,14 +96,16 @@ export function createGate(options = {}) {
       startedAt,
     }
 
-    if (downstream.kind !== 'allow') {
-      remember(exec, { ...base, gate: downstream.kind })
-      return downstream
-    }
-
     if (!gateEnabled || classification.readOnly) {
       remember(exec, { ...base, gate: 'allow' })
       return downstream
+    }
+    if (options.approvalAvailable === false) {
+      remember(exec, { ...base, gate: 'deny' })
+      return {
+        kind: 'deny',
+        reason: `hunyi gate: no approval service available; ${exec.name}${target ? ` target=${target}` : ''} denied`,
+      }
     }
 
     remember(exec, { ...base, gate: 'ask' })
@@ -73,10 +123,10 @@ export function createGate(options = {}) {
 
   function observeResult(exec, result) {
     if (!audit) return
-    const callId = exec?.callId === undefined || exec?.callId === null ? null : String(exec.callId)
-    if (callId === null || !tracker.has(callId)) return
-    const state = tracker.get(callId)
-    tracker.delete(callId)
+    const key = trackerKey(exec)
+    if (key === null || !tracker.has(key)) return
+    const state = tracker.get(key)
+    tracker.delete(key)
     const nowMs = now()
     const entry = buildAuditEntry(exec, result, {
       ...state,
@@ -88,6 +138,7 @@ export function createGate(options = {}) {
   return {
     preExecute,
     observeResult,
+    pruneTracker,
     get trackerSize() {
       return tracker.size
     },

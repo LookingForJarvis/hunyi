@@ -192,15 +192,22 @@ export function createHubClient(options = {}) {
     await initializing
   }
 
-  async function request(method, params) {
+  async function request(method, params, options = {}) {
     await ensureInitialized()
+    const retryOnSessionExpired = options.retryOnSessionExpired !== false
     try {
       return await sendRequest(method, params)
     } catch (error) {
-      // 服务端重启后旧 session 会失效；丢弃 session 并重试一次。
+      // 服务端重启后旧 session 会失效；只对只读请求重试，写调用结果不明时不自动重试。
       if (sessionId && error instanceof HubError && error.status === 404) {
         sessionId = null
         initialized = false
+        if (!retryOnSessionExpired) {
+          throw new HubError(
+            'MCP session 已失效（写操作结果不明，不自动重试；请先读回确认）',
+            { code: 'SESSION_EXPIRED', status: 404, cause: error },
+          )
+        }
         await ensureInitialized()
         return sendRequest(method, params)
       }
@@ -223,7 +230,7 @@ export function createHubClient(options = {}) {
     },
 
     async callTool(name, args = {}) {
-      const result = await request('tools/call', { name, arguments: args })
+      const result = await request('tools/call', { name, arguments: args }, { retryOnSessionExpired: false })
       if (!result || typeof result !== 'object') {
         throw new HubError('tools/call 返回格式无效', { code: 'INVALID_TOOL_RESULT' })
       }

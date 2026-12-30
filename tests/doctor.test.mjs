@@ -12,7 +12,10 @@ import {
   runDoctor,
 } from '../dsh-hunyi/src/doctor.js'
 import { buildWhitelist } from '../dsh-hunyi/src/hub.js'
+import { opencodePaths, renderManagedBlock } from '../dsh-hunyi/src/adapters.js'
 import { whitelistCachePath } from '../dsh-hunyi/src/paths.js'
+
+const WRITERS = { available: true, hubCount: 1, stdioCount: 0, ok: true }
 
 const MOCK_TOOLS = [
   { name: 'mempalace_status', annotations: { readOnlyHint: true } },
@@ -121,6 +124,7 @@ test('runDoctor 在离线/无 dsh CLI 的受控环境中给出结构化报告', 
     fetchImpl,
     hubUrl: 'http://127.0.0.1:8765',
     auditDir: path.join(temp, 'audit'),
+    writerInspection: WRITERS,
     now: new Date(2026, 0, 15, 12, 0, 0),
   })
 
@@ -140,6 +144,8 @@ test('runDoctor 在离线/无 dsh CLI 的受控环境中给出结构化报告', 
     ['inject', 'mcp', 'gate', 'audit'],
   )
   assert.equal(report.adapters.find((a) => a.name === 'opencode').status, 'not-managed')
+  assert.deepEqual(report.adapters.find((a) => a.name === 'opencode').capabilities, [])
+  assert.ok(report.checks.some((c) => c.id === 'adapter-manifest' && c.status === 'warn'))
 
   const text = formatDoctorReport(report)
   assert.match(text, /浑仪 doctor/)
@@ -164,8 +170,36 @@ test('白名单缓存版本一致时 doctor 报告正常', async () => {
     fetchImpl,
     hubUrl: 'http://127.0.0.1:8765',
     auditDir: path.join(temp, 'audit'),
+    writerInspection: WRITERS,
   })
   const check = report.checks.find((c) => c.id === 'whitelist')
   assert.equal(check.status, 'ok')
   assert.match(check.message, new RegExp(whitelist.version))
+})
+
+test('runDoctor 检测多写者冲突并在适配器清单中按实际配置声明 OpenCode 能力', async () => {
+  const temp = mkdtempSync(path.join(os.tmpdir(), 'hunyi-doctor-partial-'))
+  const dshHome = path.join(temp, 'dsh-home')
+  createFakeProfile(dshHome)
+  const { fetchImpl } = createMockFetch()
+  const env = { DSH_HOME: dshHome, HOME: temp }
+  const paths = opencodePaths(env)
+  mkdirSync(paths.dir, { recursive: true })
+  // 只安装托管块，不配置 MCP 与 permissions → OpenCode 状态 partial 且不虚报 mcp 能力
+  writeFileSync(paths.agents, `# rules\n\n${renderManagedBlock()}\n`)
+  const report = await runDoctor({
+    env,
+    dshCli: null,
+    fetchImpl,
+    hubUrl: 'http://127.0.0.1:8765',
+    auditDir: path.join(temp, 'audit'),
+    writerInspection: { available: true, hubCount: 2, stdioCount: 0, ok: false },
+    now: new Date(2026, 0, 15, 12, 0, 0),
+  })
+  assert.ok(report.checks.some((c) => c.id === 'single-writer' && c.status === 'fail'))
+  assert.equal(report.ok, false)
+  const opencode = report.adapters.find((a) => a.name === 'opencode')
+  assert.equal(opencode.status, 'partial')
+  assert.deepEqual(opencode.capabilities, ['inject'])
+  assert.ok(opencode.pending.includes('mcp'))
 })

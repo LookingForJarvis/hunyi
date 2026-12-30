@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -161,4 +161,97 @@ test('schedule install 在 launchctl bootstrap 失败时给出明确错误', asy
     }),
     /launchctl bootstrap 失败/,
   )
+})
+
+test('schedule 首次安装 bootstrap 失败清理新 plist 并写失败回执', async () => {
+  const { dshHome, env } = makeEnv()
+  const now = new Date('2026-12-31T00:00:00.000Z')
+  let plistPath = null
+  await assert.rejects(
+    () => installSchedule({
+      env,
+      dshHome,
+      stdout: sink(),
+      platform: 'darwin',
+      yes: true,
+      now,
+      launchctlRunner: (args) => {
+        if (args[0] === 'bootstrap') return { status: 1, stderr: 'Load failed' }
+        return { status: 0, stdout: '' }
+      },
+    }).catch((error) => {
+      const match = /LaunchAgent 写入 (.+) 后/.exec(error.message)
+      if (match) plistPath = match[1]
+      throw error
+    }),
+    /已清理新写入的 plist.*失败回执/,
+  )
+  assert.ok(plistPath)
+  assert.equal(existsSync(plistPath), false)
+  const receiptsDir = path.join(dshHome, 'hunyi', 'state', 'receipts')
+  assert.ok(readdirSync(receiptsDir).some((name) => name.startsWith('schedule-install-failed-')))
+})
+
+test('schedule 重装 bootstrap 失败恢复旧 plist 并校验重新加载结果', async () => {
+  const { dshHome, env } = makeEnv()
+  const now = new Date('2026-12-31T00:00:00.000Z')
+  await installSchedule({
+    env,
+    dshHome,
+    stdout: sink(),
+    platform: 'darwin',
+    yes: true,
+    launchctlRunner: () => ({ status: 0, stdout: '' }),
+  })
+  const plan = planSchedule({ env, dshHome, platform: 'darwin' })
+  const original = readFileSync(plan.plistPath, 'utf8')
+  let bootstrapCalls = 0
+  await assert.rejects(
+    () => installSchedule({
+      env,
+      dshHome,
+      stdout: sink(),
+      platform: 'darwin',
+      yes: true,
+      weekday: 2,
+      now: new Date('2026-12-31T01:00:00.000Z'),
+      launchctlRunner: (args) => {
+        if (args[0] === 'bootstrap') {
+          bootstrapCalls += 1
+          return bootstrapCalls === 1 ? { status: 1, stderr: 'Load failed' } : { status: 0, stdout: '' }
+        }
+        return { status: 0, stdout: '' }
+      },
+    }),
+    /已恢复旧 plist 并重新加载/,
+  )
+  assert.equal(readFileSync(plan.plistPath, 'utf8'), original)
+  assert.equal(bootstrapCalls, 2)
+})
+
+test('schedule remove 在 bootout 失败时中止并保留 plist', async () => {
+  const { dshHome, env } = makeEnv()
+  await installSchedule({
+    env,
+    dshHome,
+    stdout: sink(),
+    platform: 'darwin',
+    yes: true,
+    launchctlRunner: () => ({ status: 0, stdout: '' }),
+  })
+  const plan = planSchedule({ env, dshHome, platform: 'darwin' })
+  await assert.rejects(
+    () => removeSchedule({
+      env,
+      dshHome,
+      stdout: sink(),
+      platform: 'darwin',
+      yes: true,
+      launchctlRunner: (args) => (args[0] === 'bootout' ? { status: 1, stderr: 'Bootout failed' } : { status: 0, stdout: '' }),
+    }),
+    /launchctl bootout 失败.*失败回执/,
+  )
+  assert.equal(existsSync(plan.plistPath), true)
+  const receiptsDir = path.join(dshHome, 'hunyi', 'state', 'receipts')
+  assert.ok(readdirSync(receiptsDir).some((name) => name.startsWith('schedule-remove-failed-')))
 })

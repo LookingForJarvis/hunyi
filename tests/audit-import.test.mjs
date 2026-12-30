@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -10,6 +10,7 @@ import {
   collectSiyuanAuditEntries,
   importExternalAudit,
   normalizeMempalaceToolName,
+  parseOpenCodeToolPart,
   runAuditImport,
 } from '../dsh-hunyi/src/audit-import.js'
 import { sink } from './helpers/mock-hub.mjs'
@@ -167,6 +168,8 @@ test('importExternalAudit 幂等写入本地 JSONL，重复导入会跳过', asy
   assert.deepEqual(first.imported, { opencode: 2, siyuan: 2 })
   assert.equal(first.skipped, 0)
   assert.ok(first.file && existsSync(first.file))
+  assert.equal(statSync(first.file).mode & 0o777, 0o600)
+  assert.equal(statSync(path.dirname(first.file)).mode & 0o777, 0o700)
   const lines = readFileSync(first.file, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
   assert.equal(lines.length, 4)
   assert.ok(lines.every((entry) => entry.imported === true && entry.entryId))
@@ -186,6 +189,114 @@ test('importExternalAudit 幂等写入本地 JSONL，重复导入会跳过', asy
   assert.match(out.text, /OpenCode/)
   assert.match(out.text, /思源/)
   assert.match(out.text, /已存在，跳过 4 条/)
+})
+
+test('parseOpenCodeToolPart 净化 target 且 rowid 兜底 entryId 不碰撞', () => {
+  const nowMs = new Date('2026-12-31T12:00:00.000Z').getTime()
+  const makeRow = (rowid, input) => ({
+    rowid,
+    session_id: 's1',
+    time_created: nowMs - 1000,
+    data: JSON.stringify({
+      type: 'tool',
+      name: 'mempalace_update_drawer',
+      state: { status: 'completed', input },
+      time: { created: nowMs - 1000, completed: nowMs - 900 },
+    }),
+  })
+  const dirty = parseOpenCodeToolPart(makeRow(1, { drawer_id: 'bad id with spaces secret', content: 'secret body' }))
+  assert.ok(dirty)
+  assert.equal(dirty.target, undefined)
+  assert.ok(!JSON.stringify(dirty).includes('secret'))
+  const a = parseOpenCodeToolPart(makeRow(2, { wing: 'wing_hunyi' }))
+  const b = parseOpenCodeToolPart(makeRow(3, { wing: 'wing_hunyi' }))
+  assert.equal(a.target, 'wing:wing_hunyi')
+  assert.notEqual(a.entryId, b.entryId)
+  assert.match(a.entryId, /s1:2/)
+  const tooLong = parseOpenCodeToolPart(makeRow(4, { wing: 'w'.repeat(200) }))
+  assert.equal(tooLong.target, undefined)
+})
+
+test('importExternalAudit 跨月条目写入各自月份 JSONL', async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'hunyi-audit-month-'))
+  const dshHome = path.join(root, 'dsh')
+  const workspace = path.join(root, 'siyuan')
+  const sessionsDir = path.join(workspace, 'data', 'storage', 'ai', 'agent', 'sessions', 'sess-multi')
+  mkdirSync(sessionsDir, { recursive: true })
+  const now = new Date('2026-12-31T12:00:00.000Z')
+  const nov = new Date('2026-11-20T12:00:00.000Z').getTime()
+  const dec = new Date('2026-12-30T12:00:00.000Z').getTime()
+  writeFileSync(path.join(sessionsDir, 'session.json'), JSON.stringify({
+    id: 'sess-multi',
+    entries: [
+      { id: 'e1', timestamp: nov, toolCalls: [{ id: 'c1', name: 'mcp______mempalace_search', state: 'finished', result: '{}' }] },
+      { id: 'e2', timestamp: dec, toolCalls: [{ id: 'c2', name: 'mcp______mempalace_get_drawer', state: 'finished', result: '{}' }] },
+    ],
+  }))
+  const env = { HOME: path.join(root, 'home'), DSH_HOME: dshHome, SIYUAN_WORKSPACE: workspace, HUNYI_OPENCODE_DB: path.join(root, 'missing.db'), PATH: '/usr/bin:/bin' }
+  const result = await importExternalAudit({ env, now, days: 60 })
+  assert.equal(result.total, 2)
+  assert.equal(result.files.length, 2)
+  assert.ok(result.files.some((file) => file.endsWith('2026-11.jsonl')))
+  assert.ok(result.files.some((file) => file.endsWith('2026-12.jsonl')))
+  assert.ok(!readFileSync(result.files.find((file) => file.endsWith('2026-11.jsonl')), 'utf8').includes('2026-12'))
+  const second = await importExternalAudit({ env, now, days: 60 })
+  assert.equal(second.total, 0)
+  assert.equal(second.skipped, 2)
+})
+
+test('异常 OpenCode 行（非法时间戳/非文本 session）被安全跳过并归一化 session', () => {
+  const nowMs = new Date('2026-12-31T12:00:00.000Z').getTime()
+  const okRow = {
+    rowid: 2,
+    session_id: 12345,
+    time_created: nowMs,
+    data: JSON.stringify({
+      type: 'tool',
+      name: 'mempalace_search',
+      state: { status: 'completed', input: { query: 'secret' } },
+      time: { created: nowMs - 1000, completed: nowMs - 900 },
+    }),
+  }
+  const entry = parseOpenCodeToolPart(okRow)
+  assert.equal(entry.session, '12345')
+  assert.equal(entry.tool, 'mempalace_search')
+  const hugeRow = {
+    ...okRow,
+    data: JSON.stringify({
+      type: 'tool', name: 'mempalace_search', state: { status: 'completed' }, time: { created: 1e20 },
+    }),
+  }
+  assert.equal(parseOpenCodeToolPart(hugeRow), null)
+  const weirdSession = parseOpenCodeToolPart({ ...okRow, session_id: { nested: true } })
+  assert.equal(weirdSession.session, null)
+  assert.ok(!weirdSession.entryId.includes('[object Object]'))
+})
+
+test('未知工具不按名称子串猜只读（fail-closed 记为写入）', () => {
+  assert.equal(classifyMempalaceToolKind('mempalace_get_or_create_drawer'), 'write')
+  assert.equal(classifyMempalaceToolKind('mempalace_search_replace'), 'write')
+  assert.equal(classifyMempalaceToolKind('mempalace_search_replace', ['mempalace_search_replace']), 'read')
+})
+
+test('runAuditImport --dry-run 只预览不写本地审计', async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'hunyi-audit-dry-'))
+  const dshHome = path.join(root, 'dsh')
+  const workspace = path.join(root, 'siyuan')
+  const sessionsDir = path.join(workspace, 'data', 'storage', 'ai', 'agent', 'sessions', 'sess-dry')
+  mkdirSync(sessionsDir, { recursive: true })
+  const now = new Date('2026-12-31T12:00:00.000Z')
+  writeFileSync(path.join(sessionsDir, 'session.json'), JSON.stringify({
+    id: 'sess-dry',
+    entries: [{ id: 'e1', timestamp: now.getTime() - 1000, toolCalls: [{ id: 'c1', name: 'mcp______mempalace_search', state: 'finished', result: '{}' }] }],
+  }))
+  const env = { HOME: path.join(root, 'home'), DSH_HOME: dshHome, SIYUAN_WORKSPACE: workspace, HUNYI_OPENCODE_DB: path.join(root, 'missing.db'), PATH: '/usr/bin:/bin' }
+  const out = sink()
+  const result = await runAuditImport({ env, now, days: 30, dryRun: true, stdout: out })
+  assert.equal(result.code, 0)
+  assert.equal(result.total, 1)
+  assert.match(out.text, /dry-run/)
+  assert.equal(existsSync(path.join(dshHome, 'hunyi', 'logs')), false)
 })
 
 test('外部来源不可用时优雅跳过并给出来源路径', async () => {

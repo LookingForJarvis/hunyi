@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
@@ -328,4 +328,171 @@ test('resize block/remove 等边界：思源 AGENTS 标记异常时拒绝写入'
     /标记异常/,
   )
   assert.ok(!readFileSync(fx.agentsFile, 'utf8').includes(END_MARKER))
+})
+
+test('runSetupSiyuan 多步写入失败时写失败回执并保留备份', async () => {
+  const fx = createSiyuanFixture()
+  fx.setTools([])
+  const now = new Date('2026-12-31T00:00:00.000Z')
+  await assert.rejects(
+    () => runSetupSiyuan({
+      env: fx.env,
+      dshHome: fx.dshHome,
+      paths: siyuanPaths(fx.env),
+      fetchImpl: fx.fetchImpl,
+      readOnlyTools: READ_ONLY,
+      capabilityWaitMs: 1,
+      capabilityPollMs: 1,
+      yes: true,
+      stdout: sink(),
+      now,
+    }),
+    /尚未发现 MCP 工具.*失败回执/,
+  )
+  const receiptsDir = path.join(fx.dshHome, 'hunyi', 'state', 'receipts')
+  const names = readdirSync(receiptsDir)
+  assert.ok(names.some((name) => name.startsWith('siyuan-setup-failed-')))
+  const receipt = JSON.parse(readFileSync(path.join(receiptsDir, names.find((name) => name.startsWith('siyuan-setup-failed-'))), 'utf8'))
+  assert.equal(receipt.kind, 'siyuan-setup')
+  assert.equal(receipt.status, 'failed')
+  assert.ok(receipt.backups.length >= 1)
+  assert.ok(receipt.backups.every((file) => existsSync(file)))
+  assert.ok(receipt.actions.some((item) => item.id === 'siyuan-mcp'))
+})
+
+test('runSetupSiyuan dry-run 在仅门禁/服务器漂移时返回组合动作（供 doctor --apply 识别）', async () => {
+  const fx = createSiyuanFixture()
+  const paths = siyuanPaths(fx.env)
+  const base = {
+    env: fx.env,
+    dshHome: fx.dshHome,
+    paths,
+    fetchImpl: fx.fetchImpl,
+    readOnlyTools: READ_ONLY,
+    stdout: sink(),
+  }
+  const applied = await runSetupSiyuan({ ...base, yes: true })
+  assert.equal(applied.ok, true)
+  assert.equal(fx.getConf().ai.mcp.servers.length, 1)
+
+  fx.getConf().ai.agent.approvalPolicy.overrides = {}
+  const gateDrift = await runSetupSiyuan({ ...base, dryRun: true, stdout: sink() })
+  assert.equal(gateDrift.wouldChange, true)
+  assert.equal(gateDrift.action, 'gate')
+
+  fx.getConf().ai.mcp.servers[0].url = 'http://127.0.0.1:9999/mcp'
+  const serverDrift = await runSetupSiyuan({ ...base, dryRun: true, stdout: sink() })
+  assert.equal(serverDrift.wouldChange, true)
+  assert.match(serverDrift.action, /mcp-update/)
+})
+
+test('runSetupSiyuan 拒绝配置 TOCTOU：确认期间 ai.mcp.servers 被并发修改', async () => {
+  const fx = createSiyuanFixture()
+  const paths = siyuanPaths(fx.env)
+  await assert.rejects(
+    () => runSetupSiyuan({
+      env: fx.env,
+      dshHome: fx.dshHome,
+      paths,
+      fetchImpl: fx.fetchImpl,
+      readOnlyTools: READ_ONLY,
+      stdout: sink(),
+      confirm: async () => {
+        fx.getConf().ai.mcp.servers.push({
+          id: 'user-other', name: 'other', enabled: true, type: 'http', url: 'http://127.0.0.1:7777/mcp',
+        })
+        return true
+      },
+    }),
+    /ai\.mcp\.servers 在确认期间被其他进程修改/,
+  )
+  assert.equal(fx.getConf().ai.mcp.servers.some((server) => server.name === 'mempalace'), false)
+})
+
+test('runSetupSiyuan --remove 保留用户自建的 mempalace MCP（非 hunyi 添加）', async () => {
+  const fx = createSiyuanFixture()
+  const paths = siyuanPaths(fx.env)
+  fx.getConf().ai.mcp.servers.push({
+    id: 'user-owned', name: 'mempalace', enabled: true, type: 'http', url: 'http://127.0.0.1:8765/mcp',
+  })
+  writeFileSync(
+    fx.agentsFile,
+    `${fx.originalAgents}\n${BEGIN_MARKER}\n${POINTER_TEXT}\n${END_MARKER}\n`,
+  )
+  const removed = await runSetupSiyuan({
+    env: fx.env,
+    dshHome: fx.dshHome,
+    paths,
+    fetchImpl: fx.fetchImpl,
+    remove: true,
+    yes: true,
+    stdout: sink(),
+  })
+  assert.equal(removed.ok, true)
+  assert.ok(fx.getConf().ai.mcp.servers.some((server) => server.name === 'mempalace' && server.id === 'user-owned'))
+  assert.ok(!readFileSync(fx.agentsFile, 'utf8').includes(BEGIN_MARKER))
+})
+
+test('runSetupSiyuan 先 setup 再 remove 仍保留用户自建 mempalace MCP（addedMcpServer=false 不按 serverId 误删）', async () => {
+  const fx = createSiyuanFixture()
+  const paths = siyuanPaths(fx.env)
+  fx.getConf().ai.mcp.servers.push({
+    id: 'user-owned', name: 'mempalace', enabled: true, type: 'http', url: 'http://127.0.0.1:8765/mcp',
+  })
+  const base = {
+    env: fx.env,
+    dshHome: fx.dshHome,
+    paths,
+    fetchImpl: fx.fetchImpl,
+    readOnlyTools: READ_ONLY,
+    stdout: sink(),
+  }
+  const installed = await runSetupSiyuan({ ...base, yes: true })
+  assert.equal(installed.ok, true)
+  const removed = await runSetupSiyuan({ ...base, remove: true, yes: true })
+  assert.equal(removed.ok, true)
+  assert.ok(fx.getConf().ai.mcp.servers.some((server) => server.id === 'user-owned' && server.name === 'mempalace'))
+})
+
+test('runSetupSiyuan 保留用户手工配置的 MemPalace 审批覆盖', async () => {
+  const fx = createSiyuanFixture()
+  const conf = fx.getConf()
+  conf.ai.mcp.servers.push({
+    id: 'server-test-id',
+    name: 'mempalace',
+    enabled: true,
+    type: 'http',
+    url: 'http://127.0.0.1:8765/mcp',
+    trustToolAnnotations: true,
+  })
+  conf.ai.agent.approvalPolicy.overrides['mcp/backend/server-test-id/mempalace_search'] = {
+    default: 'confirm',
+    actions: {},
+  }
+  const result = await runSetupSiyuan({
+    env: fx.env,
+    dshHome: fx.dshHome,
+    paths: siyuanPaths(fx.env),
+    fetchImpl: fx.fetchImpl,
+    readOnlyTools: READ_ONLY,
+    capabilities: ALL_TOOLS.map((raw) => ({
+      id: `mcp/backend/server-test-id/${raw}`,
+      name: `mcp_mempalace_${raw}`,
+      source: 'mcp',
+      ownerId: 'server-test-id',
+      ownerName: 'mempalace',
+      runtime: 'mcp',
+      effects: {},
+      available: true,
+    })),
+    yes: true,
+    stdout: sink(),
+  })
+  assert.equal(result.ok, true)
+  const after = fx.getConf()
+  const overrides = after.ai.agent.approvalPolicy.overrides
+  // 手工把只读工具设为 confirm，应保留而不是被自动改成 allow
+  assert.equal(overrides['mcp/backend/server-test-id/mempalace_search'].default, 'confirm')
+  assert.equal(overrides['mcp/backend/server-test-id/mempalace_status'].default, 'allow')
+  assert.equal(overrides['mcp/backend/server-test-id/mempalace_update_drawer'].default, 'confirm')
 })

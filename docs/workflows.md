@@ -50,3 +50,10 @@
 - **产出**：对原则、规则、工作流、项目跟踪方式的改进提案，必须带来源依据、差异预览与风险；agent 可用 `hunyi upgrade --json` 获取证据，生成结构化 proposals JSON 后交给 `hunyi upgrade --proposals <file>`。
 - **写入**：默认只把提案写入 `hunyi/review`；用户逐项确认后才用 `hunyi upgrade apply <file> --id <id>` 应用带 `apply.key/apply.content` 的提案（白名单 `hunyi/*` key，自动备份、读回并在 `hunyi/review` 追加应用记录）；不自动修改规则，不自动改思源/配置。
 - **边界**：浑仪先独立跑起来；更高层的编排/人格 agent 是未来平级客户端，不是浑仪上层，不合并立项。
+
+## 只读体检与对账
+
+- `hunyi tools check`：检查 `hunyi/tools` 必填字段、运维盲区（初始化/自检/恢复待补）、文档是否位于 `/概念笔记(N)/工具` 镜像目录、工程位置是否存在；`tools list` 按类别/状态查询。不执行自检命令。
+- `hunyi projects check`：统计进行中数量（建议 ≤3）、缺下一步/卡点/陈旧项目，并给出确定性聚焦建议；`projects list` 按状态查询。
+- `hunyi principles check --checkpoint <新建项目|项目更新|周回顾>`：只读筛选适用于当前复查点的原则与偏离信号；待校准信号仅供参考。
+- `hunyi doctor --apply`：对 doctor 发现的受管适配器漂移，经预览确认后修复并更新本地适配器清单（备份/读回/回执）；宿主版本变化只报告差异，不自动打补丁。

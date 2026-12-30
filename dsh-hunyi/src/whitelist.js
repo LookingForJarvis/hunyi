@@ -22,6 +22,7 @@ export class WhitelistProvider {
     this.client = options.client
     this.prefix = options.prefix || 'mcp__mempalace__'
     this.ttlMs = options.ttlMs ?? 300000
+    this.maxStaleMs = options.maxStaleMs ?? this.ttlMs * 10
     this.retryMs = options.retryMs ?? 5000
     this.now = options.now || (() => Date.now())
     this.onUpdate = options.onUpdate || null
@@ -70,6 +71,13 @@ export class WhitelistProvider {
     return run
   }
 
+  usableCurrent(now = this.now()) {
+    if (!this.current) return null
+    const fetched = Date.parse(this.current.fetchedAt)
+    if (!Number.isFinite(fetched)) return null
+    return now - fetched <= this.maxStaleMs ? this.current : null
+  }
+
   async ensureFresh() {
     const now = this.now()
     if (this.current && now - Date.parse(this.current.fetchedAt) < this.ttlMs) {
@@ -81,19 +89,18 @@ export class WhitelistProvider {
       } catch {
         // 下面返回 last-known-good 或 null。
       }
-      return this.current
+      return this.usableCurrent(this.now())
     }
     if (
-      !this.current &&
       this.lastAttemptAt !== null &&
       now - this.lastAttemptAt < this.retryMs
     ) {
-      return null
+      return this.usableCurrent(now)
     }
     try {
       return await this.refresh()
     } catch {
-      return this.current
+      return this.usableCurrent(this.now())
     }
   }
 

@@ -2,7 +2,7 @@
 
 浑仪的 dsh 插件（主载体与总装配器）：注入薄入口指针、装配 MemPalace MCP 客户端、提供写门禁与本地审计。
 
-> v0.1：已实现插件运行时、`hunyi install`（从零一条命令安装，含缺失 MemPalace 时自动安装与启动 hub）、`hunyi init`（只补缺失种子）、`hunyi setup opencode` / `hunyi setup siyuan`（托管块 + 原生权限写门禁适配）、`hunyi sync siyuan`、`hunyi audit import`、`hunyi review`、`hunyi upgrade`（含 `--json` / `--proposals` / `apply`）、`hunyi dashboard`、`hunyi schedule`、`hunyi doctor` / `help`。规则正文不存放在本包，运行时以 MemPalace `hunyi/*` 为唯一事实源。
+> v0.1：已实现插件运行时、`hunyi install`（从零一条命令安装，含缺失 MemPalace 时自动安装与启动 hub）、`hunyi init`（只补缺失种子）、`hunyi setup opencode` / `hunyi setup siyuan`（托管块 + 原生权限写门禁适配）、`hunyi sync siyuan`（含工具文档回写）、`hunyi audit import`、`hunyi review`、`hunyi tools` / `projects` / `principles` 只读体检、`hunyi upgrade`（含 `--json` / `--proposals` / `apply`）、`hunyi dashboard`、`hunyi schedule`、`hunyi doctor`（含 `--probe` / `--apply`）/ `help`。规则正文不存放在本包，运行时以 MemPalace `hunyi/*` 为唯一事实源。
 
 ## 安装
 
@@ -87,11 +87,12 @@ dsh plugin --profile desktop remove dsh-hunyi
 
 - 固定来源：
   - tools：`/概念笔记(N)/归档/工具旧稿/个人工具总管`（AttributeView 工具表；识别后把 `hunyi/tools` 回写到思源固定目录 `/概念笔记(N)/工具` 的分类工具文档与根文档《工具》总览；思源笔记本身、自动记账工具、AI 工具、MCP 与共享 Skill 作为工具同表并列）
-  - projects：`/项目` 直接子文档（跳过无正文目录容器）
+  - projects：`/项目` 与 `/项目/归档` 的直接子文档（跳过无正文目录容器；归档状态强制“归档”）
   - principles：`格言`、`为人处事的准则`、`个人素养与思维方法培养`、`笔记目录结构设计`
-- 原则提取原文/出处/可操作表述/偏离信号/复查点；自动偏离信号标“待人工校准”
-- 只替换带 `来源：思源` 的受管条目，保留手工条目；缺失的固定原则来源会跳过并在预览中列出
-- 人工校准的原则字段与项目状态/下一步/卡点/较新更新时间在后续同步中保留；工具 `文档`/`工程位置`/`启动命令`/`个人偏好`/`升级` 字段在同步中保留
+- 原则提取原文/出处/可操作表述/偏离信号/复查点；自动偏离信号标“待人工校准”，复查点只映射三个固定提醒点
+- 只替换带 `来源：思源` 的受管条目，保留手工条目；缺失的固定原则来源会跳过并在预览中列出；识别为空或骤降（≤ 原有受管数一半）默认中止，`--dry-run` 只警告，实际执行需 `--allow-shrink`
+- 人工校准的原则字段与项目状态/下一步/卡点/较新更新时间在后续同步中保留；工具字段来源提供则更新、来源缺失则保留 Hunyi 侧已有值（`文档`/`工程位置`/`启动命令`/`初始化`/`自检`/`恢复`/`个人偏好`/`升级` 等）
+- 只读体检：`hunyi tools check|list`、`hunyi projects check|list`、`hunyi principles check|list --checkpoint <新建项目|项目更新|周回顾>`
 - 工具文档回写：`/概念笔记(N)/工具/<分类>/<工具名>`，根文档 `/概念笔记(N)/工具` 本身即总览，带内容哈希、备份、读回；除这些受管文档外不改动思源其他笔记
 - 来源支持 `--tool-path` / `--project-dir` / `--principle-path` 覆盖，或 `$DSH_HOME/hunyi/state/sync-sources.json`
 - 预览 → 确认 → 备份 → 写入 → 读回；更新工具管理后必须运行 `hunyi sync siyuan --only tools`
@@ -154,10 +155,11 @@ dsh plugin --profile desktop remove dsh-hunyi
 
 ### 本地审计
 
-- 默认路径：`$DSH_HOME/hunyi/logs/YYYY-MM.jsonl`，按月追加，不自动删除。
+- 默认路径：`$DSH_HOME/hunyi/logs/YYYY-MM.jsonl`，按月追加，不自动删除。审计目录解析优先级：显式 `--audit-dir` > 环境变量 `HUNYI_AUDIT_DIR` > 插件配置 `audit.dir` > 默认目录。
 - 只记录元数据：`ts`、`agent`、`session`、`tool`、`kind`（read/write）、`gate`、`policy`、`result`、`errorCode`、`durationMs`、`target`、`whitelistVersion`。
 - 不记录工具参数正文、对话内容、查询词或 KG 实体内容；`target` 只取安全的 wing/room/source_file/drawer_id 等标识。
-- 写入失败会输出 `[hunyi] 审计日志写入失败...`，不静默吞掉，也不中断工具调用。
+- 写入失败会输出 `[hunyi] 审计日志写入失败...`，不静默吞掉，也不中断工具调用；同时写 `$DSH_HOME/hunyi/state/audit-error.json` marker（下一次成功写入清除），`hunyi doctor` 对此告警。`hunyi audit import` 写入失败同样写 marker 并报错。
+- `review` / `upgrade` / `audit import` 与插件使用同一审计目录解析逻辑（含 profile 中插件 `audit.dir`）；`schedule install` 会把 `HUNYI_HUB_URL` / `HUNYI_AUDIT_DIR` 透传到 LaunchAgent。
 
 ## 配置
 
@@ -183,4 +185,4 @@ node bin/hunyi doctor
 node bin/hunyi doctor --json
 ```
 
-`doctor` 是只读自检：检查 dsh 版本、profile 插件安装、`--dump-config` 组合配置、hub 健康、白名单版本、审计目录与适配器能力声明，并输出“正常 / 异常 / 盲区”。存在异常时退出码为 1，仅盲区时为 0。
+`doctor` 默认只读自检：检查 dsh 版本、profile 插件安装、`--dump-config` 组合配置、hub 健康与单写者、`wing_hunyi` 逻辑 key、白名单版本、审计目录与写入告警、OpenCode/思源适配与门禁、适配器清单与能力声明，并输出“正常 / 异常 / 盲区”；能力声明按实时检测状态生成（未就绪适配器不虚报能力）。`doctor --apply` 需预览并确认后修复受管适配器、更新 `$DSH_HOME/hunyi/adapters.json` 清单并保留备份/回执/失败回执。存在异常时退出码为 1，仅盲区时为 0，参数错误为 2。

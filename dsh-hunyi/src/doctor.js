@@ -11,22 +11,28 @@ import {
 } from 'node:fs'
 import path from 'node:path'
 import { inspectOpenCodeAdapter } from './adapters.js'
-import { FORBIDDEN_ENTRY_KEYS, monthKey } from './audit.js'
+import { ALLOWED_ENTRY_KEYS, auditErrorMarkerPath, monthKey } from './audit.js'
 import { inspectSiyuanAdapter } from './siyuan.js'
 import { POINTER_TEXT } from './config.js'
 import { buildWhitelist, checkHubHealth, createHubClient } from './hub.js'
+import { inspectHunyiKeys } from './init.js'
+import { formatWriterInspection, inspectMemPalaceWriters } from './writers.js'
+import { SEED_KEYS } from './seeds.js'
 import {
-  defaultAuditDir,
   DEFAULT_PROFILE,
   findDshCli,
   hunyiRootDir,
   hubUrls,
+  parseAuditDirFromRow,
   profileDir,
   readDshVersion,
+  resolveAuditDir,
   resolveDshHome,
   runDumpConfig,
   whitelistCachePath,
 } from './paths.js'
+
+export { parseAuditDirFromRow }
 
 export const EXPECTED_DSH_MAJOR_MINOR = [0, 4]
 
@@ -151,28 +157,48 @@ function findExistingParent(dir) {
 function buildAdapterList({
   dshVersion,
   pluginInstalled,
-  profile,
   dshHome,
   opencodeStatus = 'not-managed',
   opencodeGateActive = false,
+  opencodeMcpOk = false,
   siyuanStatus = 'not-verified',
-  siyuanGateActive = false,
+  siyuanServerOk = false,
 }) {
   const manifestFile = path.join(hunyiRootDir(dshHome), 'adapters.json')
   const manifest = readJsonFile(manifestFile)
-  const opencodeCapabilities = [
-    'inject',
-    'mcp',
-    ...(opencodeGateActive ? ['gate'] : []),
-    ...(opencodeStatus === 'active' ? ['audit'] : []),
-  ]
-  const opencodePending = [
-    ...(opencodeGateActive ? [] : ['gate']),
-    ...(opencodeStatus === 'active' ? [] : ['audit']),
-  ]
+  const opencodeCapabilities = opencodeStatus === 'active'
+    ? ['inject', 'mcp', 'gate', 'audit']
+    : opencodeStatus === 'partial'
+      ? ['inject', ...(opencodeMcpOk ? ['mcp'] : [])]
+      : opencodeStatus === 'drifted'
+        ? ['inject']
+        : []
+  const opencodePending = opencodeStatus === 'active'
+    ? []
+    : opencodeStatus === 'partial'
+      ? [...(opencodeMcpOk ? [] : ['mcp']), ...(opencodeGateActive ? [] : ['gate']), 'audit']
+      : opencodeStatus === 'drifted'
+        ? [...(opencodeMcpOk ? [] : ['mcp']), ...(opencodeGateActive ? [] : ['gate']), 'audit']
+        : ['inject', 'mcp', 'gate', 'audit']
+  const siyuanCapabilities = siyuanStatus === 'active'
+    ? ['inject', 'mcp', 'gate', 'audit']
+    : siyuanStatus === 'partial'
+      ? (siyuanServerOk ? ['inject', 'mcp'] : ['inject'])
+      : siyuanStatus === 'drifted'
+        ? ['inject']
+        : []
+  const siyuanPending = siyuanStatus === 'active'
+    ? []
+    : siyuanStatus === 'partial'
+      ? (siyuanServerOk ? ['gate', 'audit'] : ['mcp', 'gate', 'audit'])
+      : siyuanStatus === 'drifted'
+        ? ['mcp', 'gate', 'audit']
+        : ['inject', 'mcp', 'gate', 'audit']
   const opencodeNotes = {
     active: '托管块已安装且与当前指针一致；MemPalace MCP 已配置；写门禁由 OpenCode permissions 提供；审计通过本地会话库按需导入（hunyi audit import，仅元数据，非实时钩子）',
-    partial: '托管块/MCP 已就绪，但 OpenCode 写门禁 permissions 未生效；运行 hunyi setup opencode',
+    partial: opencodeMcpOk
+      ? '托管块与 MCP 已就绪，但 OpenCode 写门禁 permissions 未生效；运行 hunyi setup opencode'
+      : '托管块已就绪，但 MemPalace MCP 未正确配置；运行 hunyi setup opencode 补齐 MCP 与写门禁',
     drifted: '托管块与当前指针不一致，运行 hunyi setup opencode 更新',
     malformed: 'AGENTS.md 托管块标记异常，需要人工修复',
     'not-managed': '未安装 OpenCode 托管块；写门禁与审计未接入',
@@ -180,10 +206,13 @@ function buildAdapterList({
   const builtin = [
     {
       name: 'dsh',
-      capabilities: ['inject', 'mcp', 'gate', 'audit'],
+      capabilities: pluginInstalled ? ['inject', 'mcp', 'gate', 'audit'] : [],
+      ...(pluginInstalled ? {} : { pending: ['inject', 'mcp', 'gate', 'audit'] }),
       status: pluginInstalled ? 'active' : 'missing',
       version: dshVersion || 'unknown',
-      notes: '主载体与总装配器；能力由 dsh-hunyi 插件提供',
+      notes: pluginInstalled
+        ? '主载体与总装配器；能力由 dsh-hunyi 插件提供'
+        : '插件未完整安装，能力尚未生效',
     },
     {
       name: 'opencode',
@@ -195,11 +224,8 @@ function buildAdapterList({
     },
     {
       name: 'siyuan',
-      capabilities: siyuanStatus === 'active'
-        ? ['inject', 'mcp', 'gate', 'audit']
-        : siyuanStatus === 'partial' || siyuanStatus === 'drifted' || siyuanStatus === 'malformed'
-          ? ['inject', 'mcp']
-          : [],
+      capabilities: siyuanCapabilities,
+      ...(siyuanPending.length > 0 ? { pending: siyuanPending } : {}),
       status: siyuanStatus,
       version: null,
       notes: siyuanStatus === 'active'
@@ -233,11 +259,10 @@ function buildAdapterList({
   for (const custom of customAdapters) {
     const existing = adapters.find((item) => item.name === custom.name)
     if (existing) {
+      // 内置适配器的能力/状态以实时检测为准，自定义清单只能补充路径/版本/备注。
       if (custom.version !== undefined) existing.version = custom.version
       if (custom.path !== undefined) existing.path = custom.path
-      if (custom.status !== undefined) existing.status = custom.status
       if (custom.notes !== undefined) existing.notes = custom.notes
-      if (Array.isArray(custom.capabilities)) existing.capabilities = [...custom.capabilities]
     } else {
       adapters.push({
         name: custom.name,
@@ -250,7 +275,28 @@ function buildAdapterList({
     }
   }
 
-  return { adapters, manifestFile, manifestPresent: manifest.exists, manifestError }
+  const inventoryMismatches = []
+  if (manifest.exists && manifest.ok) {
+    const inventory = Array.isArray(manifest.value?.inventory) ? manifest.value.inventory : null
+    if (!inventory) {
+      inventoryMismatches.push('清单缺少 inventory 字段')
+    } else {
+      for (const adapter of builtin) {
+        const saved = inventory.find((item) => item?.name === adapter.name)
+        if (!saved) {
+          inventoryMismatches.push(`${adapter.name}（清单中缺失）`)
+          continue
+        }
+        const savedCaps = Array.isArray(saved.capabilities) ? [...saved.capabilities].sort() : []
+        const liveCaps = [...adapter.capabilities].sort()
+        if (saved.status !== adapter.status || JSON.stringify(savedCaps) !== JSON.stringify(liveCaps)) {
+          inventoryMismatches.push(`${adapter.name}（清单：${saved.status}/${savedCaps.join('+') || '无'} → 实时：${adapter.status}/${liveCaps.join('+') || '无'}）`)
+        }
+      }
+    }
+  }
+
+  return { adapters, manifestFile, manifestPresent: manifest.exists, manifestError, inventoryMismatches }
 }
 
 function checkProfileAndRows({ dshHome, profile, dshCli, env }) {
@@ -507,8 +553,35 @@ export async function runDoctor(options = {}) {
     })
   }
 
+  const writers = options.writerInspection || inspectMemPalaceWriters({ env })
+  if (writers.available === false) {
+    checks.push({
+      id: 'single-writer',
+      title: 'MemPalace 单写者',
+      status: 'warn',
+      message: `无法检查本机写者进程（盲区：${writers.reason}）`,
+      fix: '手动确认只运行一个本机 MemPalace HTTP hub，且没有额外的 stdio 写者',
+    })
+  } else if (writers.hubCount > 1 || writers.stdioCount > 0) {
+    checks.push({
+      id: 'single-writer',
+      title: 'MemPalace 单写者',
+      status: 'fail',
+      message: `检测到多个写者：${formatWriterInspection(writers)}`,
+      fix: '只保留一个本机 HTTP hub；关闭多余的 mempalace serve 或 stdio 写者后重新 doctor',
+    })
+  } else {
+    checks.push({
+      id: 'single-writer',
+      title: 'MemPalace 单写者',
+      status: 'ok',
+      message: formatWriterInspection(writers),
+    })
+  }
+
   let whitelist = null
   let whitelistCache = null
+  let hubClient = null
   let readOnlyTools = Array.isArray(options.readOnlyTools) ? options.readOnlyTools : null
   let hubToolNames = Array.isArray(options.hubTools) ? options.hubTools : null
   if (!health.ok) {
@@ -527,6 +600,7 @@ export async function runDoctor(options = {}) {
         timeoutMs: hubTimeoutMs,
         fetchImpl,
       })
+      hubClient = client
       const tools = await client.listTools()
       readOnlyTools = tools
         .filter((tool) => tool && tool.annotations?.readOnlyHint === true && typeof tool.name === 'string')
@@ -582,28 +656,38 @@ export async function runDoctor(options = {}) {
     }
   }
 
-  const auditDir = options.auditDir ? path.resolve(options.auditDir) : defaultAuditDir(dshHome)
-  const auditInspection = inspectAuditDirectory(auditDir, now)
+  const pluginRow = profileInfo.rows?.get('hunyi') || null
+  const configuredAuditDir = pluginRow ? parseAuditDirFromRow(pluginRow.raw) : null
+  const auditDir = resolveAuditDir({
+    env,
+    dshHome,
+    explicit: options.auditDir,
+    configured: configuredAuditDir,
+  })
+  const auditInspection = inspectAuditDirectory(auditDir, now, { fromConfig: Boolean(configuredAuditDir) })
   if (auditInspection.status === 'ok') {
     const r = auditInspection.result
     const parts = [`目录可写：${r.dir}`]
+    if (r.fromConfig) parts.push('来自插件 audit.dir 配置')
     if (r.pendingCreation) parts.push('尚未创建，将在首次记录时自动创建')
     if (r.existsCurrentFile) {
       parts.push(`本月文件 ${path.basename(r.currentFile)} 已存在`)
       if (typeof r.entries === 'number') parts.push(`${r.entries} 条记录`)
+      if (r.fileWritable === false) parts.push(`警告：本月文件不可写（${r.fileError || '权限不足'}）`)
       if (r.lastEntrySuspiciousKeys?.length) {
         parts.push(`警告：最后一条包含非元数据字段 ${r.lastEntrySuspiciousKeys.join(', ')}`)
       }
     } else {
       parts.push(`本月文件 ${path.basename(r.currentFile)} 尚未生成`)
     }
+    const auditWarn = r.lastEntrySuspiciousKeys?.length || r.readError || r.fileWritable === false
     checks.push({
       id: 'audit',
       title: '本地审计日志',
-      status: r.lastEntrySuspiciousKeys?.length || r.readError ? 'warn' : 'ok',
+      status: auditWarn ? (r.fileWritable === false ? 'fail' : 'warn') : 'ok',
       message: parts.join('；'),
-      ...(r.lastEntrySuspiciousKeys?.length || r.readError
-        ? { fix: '检查审计记录是否只包含元数据；不得写入正文、参数或个人信息' }
+      ...(auditWarn
+        ? { fix: '检查审计目录/当月 JSONL 文件是否只包含元数据且可写；不得写入正文、参数或个人信息' }
         : {}),
     })
   } else {
@@ -613,6 +697,67 @@ export async function runDoctor(options = {}) {
       status: 'fail',
       message: `审计目录不可写：${auditInspection.result?.error || '未知错误'}`,
       fix: auditInspection.fix,
+    })
+  }
+
+  if (health.ok && hubClient) {
+    try {
+      const inspection = await inspectHunyiKeys(hubClient)
+      const missingKeys = SEED_KEYS.filter((key) => !inspection.existing.has(key))
+      if (inspection.duplicates.length > 0) {
+        checks.push({
+          id: 'hunyi-keys',
+          title: 'wing_hunyi 逻辑 key',
+          status: 'fail',
+          message: `发现重复/别名冲突的 hunyi key：${inspection.duplicates.map((item) => `${item.key}(${item.drawers.map((d) => d.drawerId).join(',')})`).join('；')}`,
+          fix: '人工检查重复抽屉，保留一个 canonical 条目后移走/归档多余条目',
+        })
+      } else if (missingKeys.length > 0) {
+        checks.push({
+          id: 'hunyi-keys',
+          title: 'wing_hunyi 逻辑 key',
+          status: 'warn',
+          message: `wing_hunyi 缺少逻辑 key：${missingKeys.join('、')}`,
+          fix: '运行 hunyi init 补齐缺失种子（不覆盖已有条目）',
+        })
+      } else {
+        checks.push({
+          id: 'hunyi-keys',
+          title: 'wing_hunyi 逻辑 key',
+          status: 'ok',
+          message: `种子 key 齐全（${SEED_KEYS.length} 个）；重复/别名冲突 0；未归类抽屉 ${inspection.unmapped.length} 个`,
+        })
+      }
+    } catch (error) {
+      checks.push({
+        id: 'hunyi-keys',
+        title: 'wing_hunyi 逻辑 key',
+        status: 'warn',
+        message: `无法检查 wing_hunyi 逻辑 key（盲区）：${error?.message || String(error)}`,
+        fix: '确认 MemPalace hub 的 mempalace_list_drawers 可访问',
+      })
+    }
+  } else if (!health.ok) {
+    checks.push({
+      id: 'hunyi-keys',
+      title: 'wing_hunyi 逻辑 key',
+      status: 'warn',
+      message: 'hub 不可用，无法检查 wing_hunyi 逻辑 key（盲区）',
+      fix: '恢复 hub 后重新运行 hunyi doctor',
+    })
+  }
+
+  const auditMarker = readJsonFile(auditErrorMarkerPath(dshHome))
+  if (auditMarker.exists) {
+    const detail = auditMarker.ok ? auditMarker.value : null
+    const at = detail?.at ? `（记录时间 ${detail.at}）` : ''
+    const dirNote = detail?.dir ? `；目录：${detail.dir}` : ''
+    checks.push({
+      id: 'audit-write-error',
+      title: '审计日志写入告警',
+      status: 'fail',
+      message: `上次审计日志写入失败${at}${dirNote}：${detail?.message || auditMarker.error || '状态文件无法解析'}`,
+      fix: '检查审计目录/磁盘权限；下一次成功写入会自动清除告警，仍失败请修复目录后重启会话',
     })
   }
 
@@ -643,12 +788,12 @@ export async function runDoctor(options = {}) {
   const adapterInfo = buildAdapterList({
     dshVersion,
     pluginInstalled: profileInfo.pluginInstalled,
-    profile,
     dshHome,
     opencodeStatus: opencodeInfo.status,
     opencodeGateActive: opencodeInfo.gate.status === 'active',
+    opencodeMcpOk: opencodeInfo.mcp?.configured === true,
     siyuanStatus: siyuanInfo.status,
-    siyuanGateActive: siyuanInfo.gate.status === 'active',
+    siyuanServerOk: siyuanInfo.serverOk === true,
   })
   if (adapterInfo.manifestPresent && adapterInfo.manifestError) {
     checks.push({
@@ -657,6 +802,29 @@ export async function runDoctor(options = {}) {
       status: 'warn',
       message: `适配器清单 ${adapterInfo.manifestFile} 无法读取：${adapterInfo.manifestError}`,
       fix: '修正该 JSON 文件的格式；不影响内置能力声明',
+    })
+  } else if (!adapterInfo.manifestPresent) {
+    checks.push({
+      id: 'adapter-manifest',
+      title: '适配器清单',
+      status: 'warn',
+      message: `适配器清单尚未生成（${adapterInfo.manifestFile}）（盲区）`,
+      fix: '运行 hunyi doctor --apply 生成/更新本地适配器清单',
+    })
+  } else if (adapterInfo.inventoryMismatches.length > 0) {
+    checks.push({
+      id: 'adapter-manifest',
+      title: '适配器清单',
+      status: 'warn',
+      message: `适配器清单与实时检测不一致：${adapterInfo.inventoryMismatches.join('；')}`,
+      fix: '运行 hunyi doctor --apply 更新本地适配器清单（不自动改宿主版本或配置）',
+    })
+  } else {
+    checks.push({
+      id: 'adapter-manifest',
+      title: '适配器清单',
+      status: 'ok',
+      message: '本地适配器清单与实时检测一致',
     })
   }
 
@@ -686,7 +854,7 @@ export async function runDoctor(options = {}) {
   }
 }
 
-function inspectAuditDirectory(dir, now) {
+function inspectAuditDirectory(dir, now, options = {}) {
   const direct = isWritableDirectory(dir)
   const file = path.join(dir, `${monthKey(now)}.jsonl`)
   const result = {
@@ -695,25 +863,44 @@ function inspectAuditDirectory(dir, now) {
     exists: direct.exists,
     writable: direct.ok,
     existsCurrentFile: existsSync(file),
+    fileWritable: null,
     entries: null,
     lastEntrySuspiciousKeys: [],
+    fromConfig: Boolean(options.fromConfig),
   }
 
   if (direct.ok) {
     if (existsSync(file)) {
       try {
+        accessSync(file, constants.W_OK)
+        result.fileWritable = true
+      } catch (error) {
+        result.fileWritable = false
+        result.fileError = error?.message || String(error)
+      }
+      try {
         const content = readFileSync(file, 'utf8')
         const lines = content.split(/\r?\n/).filter((line) => line.trim())
         result.entries = lines.length
         if (lines.length > 0) {
-          try {
-            const last = JSON.parse(lines[lines.length - 1])
-            result.lastEntrySuspiciousKeys = Object.keys(last).filter((key) =>
-              FORBIDDEN_ENTRY_KEYS.has(key),
-            )
-          } catch {
-            result.lastEntrySuspiciousKeys = ['<unparseable>']
+          const suspicious = new Set()
+          for (const line of lines) {
+            let parsed
+            try {
+              parsed = JSON.parse(line)
+            } catch {
+              suspicious.add('<unparseable>')
+              continue
+            }
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+              suspicious.add('<unparseable>')
+              continue
+            }
+            for (const key of Object.keys(parsed)) {
+              if (!ALLOWED_ENTRY_KEYS.has(key)) suspicious.add(key)
+            }
           }
+          result.lastEntrySuspiciousKeys = [...suspicious]
         }
       } catch (error) {
         result.readError = error?.message || String(error)

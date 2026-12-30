@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict'
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import { test } from 'node:test'
+import { AuditLogger } from '../dsh-hunyi/src/audit.js'
 import { createGate } from '../dsh-hunyi/src/gate.js'
 
 function makeGate(overrides = {}) {
@@ -28,6 +32,7 @@ function makeGate(overrides = {}) {
     audit,
     logger: { warn() {}, error() {} },
     now: overrides.now,
+    approvalAvailable: overrides.approvalAvailable,
   })
   return { gate, entries, tracker, whitelistCalls }
 }
@@ -149,6 +154,68 @@ test('gate 关闭时仍可审计但不再拦截', async () => {
   gate.observeResult(exec, { isError: false })
   assert.equal(entries[0].kind, 'write')
   assert.equal(entries[0].gate, 'allow')
+})
+
+test('无审批服务时写操作返回 deny 并记录审计状态', async () => {
+  const { gate, entries } = makeGate({ approvalAvailable: false })
+  const exec = {
+    callId: 'c-deny',
+    name: 'mcp__mempalace__mempalace_update_drawer',
+    arguments: { drawer_id: 'drawer_1', content: 'secret' },
+  }
+  const decision = await gate.preExecute(exec, async () => ({ kind: 'allow' }))
+  assert.equal(decision.kind, 'deny')
+  assert.match(decision.reason, /no approval service available/)
+  assert.ok(!decision.reason.includes('secret'))
+  gate.observeResult(exec, { isError: true, error: { info: { code: 'APPROVAL_REJECTED' } } })
+  assert.equal(entries[0].gate, 'deny')
+  assert.equal(entries[0].result, 'denied')
+})
+
+test('下游 deny/cancel 的 MemPalace 调用可写入真实 AuditLogger，且不产生 audit-error marker', async () => {
+  const dshHome = mkdtempSync(path.join(os.tmpdir(), 'hunyi-gate-audit-'))
+  const logger = new AuditLogger({
+    dshHome,
+    env: {},
+    now: () => new Date('2026-12-31T00:00:00.000Z'),
+    logger: { error() {} },
+  })
+  const gate = createGate({
+    prefix: 'mcp__mempalace__',
+    whitelist: {
+      async classify() {
+        return { readOnly: false, policy: 'write', version: 'v1' }
+      },
+    },
+    audit: logger,
+    logger: { warn() {}, error() {} },
+  })
+  const exec = {
+    callId: 'c-downstream',
+    name: 'mcp__mempalace__mempalace_update_drawer',
+    arguments: { drawer_id: 'drawer_1', content: 'secret' },
+  }
+  const downstream = { kind: 'deny', reason: 'host policy' }
+  assert.deepEqual(await gate.preExecute(exec, async () => downstream), downstream)
+  gate.observeResult(exec, { isError: true, error: { info: { code: 'APPROVAL_REJECTED' } } })
+  const file = path.join(dshHome, 'hunyi', 'logs', '2026-12.jsonl')
+  assert.equal(existsSync(file), true)
+  const entry = JSON.parse(readFileSync(file, 'utf8').trim())
+  assert.equal(entry.kind, 'unknown')
+  assert.equal(entry.gate, 'deny')
+  assert.equal(entry.policy, 'downstream')
+  assert.equal(entry.result, 'denied')
+  assert.equal(existsSync(path.join(dshHome, 'hunyi', 'state', 'audit-error.json')), false)
+})
+
+test('下游 ask 决策被原样保留，不触发白名单或审计改写', async () => {
+  const { gate, entries, whitelistCalls } = makeGate()
+  const downstream = { kind: 'ask', reason: 'host asked' }
+  const exec = { callId: 'c-ask', name: 'mcp__mempalace__mempalace_search', arguments: {} }
+  const decision = await gate.preExecute(exec, async () => downstream)
+  assert.deepEqual(decision, downstream)
+  assert.equal(whitelistCalls.length, 0)
+  assert.equal(entries.length, 0)
 })
 
 test('未产生 result 时 tracker 不会影响后续调用', async () => {

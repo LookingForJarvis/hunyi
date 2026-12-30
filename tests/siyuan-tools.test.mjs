@@ -156,6 +156,24 @@ test('planSiyuanToolDocs / applySiyuanToolDocs 创建分类、工具文档与总
   assert.equal(plan4.hasChanges, false)
 })
 
+test('applySiyuanToolDocs 检测确认期间工具文档被并发修改并中止', async () => {
+  const mock = makeSiyuanMock()
+  const dshHome = mkdtempSync(path.join(os.tmpdir(), 'hunyi-siyuan-tools-concurrent-'))
+  const initialPlan = await planSiyuanToolDocs(mock.client, ENTRIES)
+  await applySiyuanToolDocs(mock.client, initialPlan, { dshHome, now: new Date('2026-12-31T00:00:00.000Z') })
+  const changedEntries = structuredClone(ENTRIES)
+  changedEntries[0].fields['状态'] = '闲置'
+  const plan = await planSiyuanToolDocs(mock.client, changedEntries)
+  const target = mock.docs.get(`${SIYUAN_TOOLS_ROOT}/命令行/工具A`)
+  assert.ok(target)
+  target.kramdown = `${target.kramdown}\n并发修改\n`
+  await assert.rejects(
+    () => applySiyuanToolDocs(mock.client, plan, { dshHome, now: new Date('2026-12-31T01:00:00.000Z') }),
+    /同步期间被其他进程修改/,
+  )
+  assert.ok(target.kramdown.includes('并发修改'))
+})
+
 test('思源工具根目录缺失时给出可读错误', async () => {
   const mock = makeSiyuanMock()
   mock.docs.clear()

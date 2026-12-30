@@ -3,11 +3,12 @@
  * 只写本机 LaunchAgent 与 state 备份；不修改 MemPalace 规则，不启动第二个 MemPalace 写者。
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { confirmAction } from './confirm.js'
+import { atomicWriteFile, ensurePrivateDir, uniqueBackupPath, writePrivateFile } from './fs-util.js'
 import { writeReceipt } from './init.js'
 import { hunyiStateDir, resolveDshHome } from './paths.js'
 
@@ -18,7 +19,16 @@ export class ScheduleError extends Error {
   }
 }
 
-const DEFAULT_BIN = fileURLToPath(new URL('../../bin/hunyi', import.meta.url))
+function resolveDefaultBin() {
+  const candidates = [
+    fileURLToPath(new URL('../bin/hunyi.mjs', import.meta.url)),
+    fileURLToPath(new URL('../../bin/hunyi', import.meta.url)),
+  ]
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate
+  }
+  return candidates[0]
+}
 
 export const SCHEDULE_JOBS = Object.freeze({
   review: Object.freeze({
@@ -116,7 +126,10 @@ export function planSchedule(options = {}) {
   validateInteger('--minute', minute, 0, 59)
   validateInteger('--days', days, 1, 365)
   const nodePath = options.nodePath || process.execPath
-  const binPath = options.binPath || DEFAULT_BIN
+  const binPath = options.binPath || resolveDefaultBin()
+  if (!options.binPath && !existsSync(binPath)) {
+    throw new ScheduleError(`找不到 hunyi 可执行入口：${binPath}；请用 --output/--bin 指定或从安装目录运行`)
+  }
   const args = job.args({ days })
   const logDir = path.join(hunyiStateDir(dshHome), 'schedule', 'logs')
   const environment = {
@@ -126,6 +139,9 @@ export function planSchedule(options = {}) {
   }
   if (env.HUNYI_HUB_URL && String(env.HUNYI_HUB_URL).trim()) {
     environment.HUNYI_HUB_URL = String(env.HUNYI_HUB_URL).trim()
+  }
+  if (env.HUNYI_AUDIT_DIR && String(env.HUNYI_AUDIT_DIR).trim()) {
+    environment.HUNYI_AUDIT_DIR = String(env.HUNYI_AUDIT_DIR).trim()
   }
   const plan = {
     job: jobName,
@@ -173,11 +189,9 @@ function ensureMacPlatform(options) {
 
 function backupPlist(dshHome, plistPath, now) {
   const dir = path.join(hunyiStateDir(dshHome), 'backups', 'schedule')
-  mkdirSync(dir, { recursive: true })
   const stamp = now.toISOString().replace(/[:.]/g, '-')
-  const file = path.join(dir, `${path.basename(plistPath)}.${stamp}.bak`)
-  writeFileSync(file, readFileSync(plistPath, 'utf8'), 'utf8')
-  return file
+  const file = uniqueBackupPath(dir, `${path.basename(plistPath)}.${stamp}`, '.bak')
+  return writePrivateFile(file, readFileSync(plistPath, 'utf8'))
 }
 
 export async function installSchedule(options = {}) {
@@ -213,18 +227,64 @@ export async function installSchedule(options = {}) {
     }
   }
 
-  mkdirSync(plan.logDir, { recursive: true })
+  ensurePrivateDir(plan.logDir)
+  for (const logFile of [plan.stdoutPath, plan.stderrPath]) {
+    if (logFile && !existsSync(logFile)) writePrivateFile(logFile, '')
+  }
   mkdirSync(path.dirname(plan.plistPath), { recursive: true })
   let backup = null
   if (existed) backup = backupPlist(dshHome, plan.plistPath, now)
-  writeFileSync(plan.plistPath, plan.content, 'utf8')
+  atomicWriteFile(plan.plistPath, plan.content, { mode: 0o644 })
 
   const runner = options.launchctlRunner || defaultRunner
   const domain = `gui/${uid()}`
   runner(['bootout', `${domain}/${plan.label}`])
   const bootstrapped = launchctlOutcome(runner(['bootstrap', domain, plan.plistPath]))
   if (!bootstrapped.ok) {
-    throw new ScheduleError(`LaunchAgent 已写入 ${plan.plistPath}，但 launchctl bootstrap 失败：${bootstrapped.error}`)
+    let restored = false
+    let restoreNote = ''
+    let removedNew = false
+    if (backup) {
+      try {
+        atomicWriteFile(plan.plistPath, readFileSync(backup, 'utf8'), { mode: 0o644 })
+        const reloaded = launchctlOutcome(runner(['bootstrap', domain, plan.plistPath]))
+        restored = reloaded.ok
+        restoreNote = restored
+          ? '（已恢复旧 plist 并重新加载）'
+          : `（旧 plist 已恢复，但重新加载失败：${reloaded.error}）`
+      } catch (error) {
+        restoreNote = `（恢复旧 plist 失败：${error?.message || String(error)}）`
+      }
+    } else {
+      try {
+        if (existsSync(plan.plistPath)) {
+          unlinkSync(plan.plistPath)
+          removedNew = true
+        }
+      } catch {
+        // best effort cleanup
+      }
+      restoreNote = removedNew ? '（已清理新写入的 plist）' : ''
+    }
+    const failedReceipt = writeReceipt(
+      dshHome,
+      'schedule-install-failed',
+      {
+        kind: 'schedule-install',
+        status: 'failed',
+        job: plan.job,
+        label: plan.label,
+        plistPath: plan.plistPath,
+        error: bootstrapped.error,
+        backup,
+        restored,
+        removedNewPlist: removedNew,
+      },
+      { now },
+    )
+    throw new ScheduleError(
+      `LaunchAgent 写入 ${plan.plistPath} 后 launchctl bootstrap 失败：${bootstrapped.error}${restoreNote}；失败回执：${failedReceipt || '写入失败'}`,
+    )
   }
   const receipt = writeReceipt(
     dshHome,
@@ -278,7 +338,25 @@ export async function removeSchedule(options = {}) {
   }
   const runner = options.launchctlRunner || defaultRunner
   const domain = `gui/${uid()}`
-  runner(['bootout', `${domain}/${plan.label}`])
+  const bootedOut = launchctlOutcome(runner(['bootout', `${domain}/${plan.label}`]))
+  if (!bootedOut.ok) {
+    const failedReceipt = writeReceipt(
+      dshHome,
+      'schedule-remove-failed',
+      {
+        kind: 'schedule-remove',
+        status: 'failed',
+        job: plan.job,
+        label: plan.label,
+        plistPath: plan.plistPath,
+        error: bootedOut.error,
+      },
+      { now },
+    )
+    throw new ScheduleError(
+      `launchctl bootout 失败，未移除 ${plan.plistPath}：${bootedOut.error}；失败回执：${failedReceipt || '写入失败'}`,
+    )
+  }
   const backup = backupPlist(dshHome, plan.plistPath, now)
   unlinkSync(plan.plistPath)
   const receipt = writeReceipt(
@@ -311,8 +389,14 @@ export async function statusSchedule(options = {}) {
   stdout.write(`${plan.title}\n`)
   stdout.write(`LaunchAgent：${plan.plistPath}（${exists ? '已安装' : '未安装'}）\n`)
   stdout.write(`launchd：${loaded ? '已加载' : '未加载'}${launchctlDetail ? `（${launchctlDetail.split('\n')[0]}）` : ''}\n`)
+  let matchesPlan = null
   if (exists) {
-    stdout.write(`计划：每周 ${['日', '一', '二', '三', '四', '五', '六'][plan.schedule.weekday]} ${String(plan.schedule.hour).padStart(2, '0')}:${String(plan.schedule.minute).padStart(2, '0')}\n`)
+    try {
+      matchesPlan = readFileSync(plan.plistPath, 'utf8').trim() === plan.content.trim()
+    } catch {
+      matchesPlan = false
+    }
+    stdout.write(`计划：每周 ${['日', '一', '二', '三', '四', '五', '六'][plan.schedule.weekday]} ${String(plan.schedule.hour).padStart(2, '0')}:${String(plan.schedule.minute).padStart(2, '0')}${matchesPlan === false ? '（与当前配置不一致，重新运行 hunyi schedule install 更新）' : ''}\n`)
     try {
       const stat = statSync(plan.plistPath)
       stdout.write(`文件修改时间：${stat.mtime.toISOString()}\n`)
@@ -320,5 +404,5 @@ export async function statusSchedule(options = {}) {
       // ignore
     }
   }
-  return { ok: true, code: 0, exists, loaded, plan }
+  return { ok: true, code: 0, exists, loaded, matchesPlan, plan }
 }
