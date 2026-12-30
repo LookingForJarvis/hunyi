@@ -39,6 +39,24 @@ tests/            测试
 
 所有改动从 `main` 切分支，完成后经确认再合入。
 
+## 提交前敏感信息检查
+
+公开仓库不允许提交日志、审计流水、数据库、凭据、环境变量文件或个人信息。提交前运行零依赖检查脚本：
+
+```bash
+# 检查暂存区（适合 pre-commit）
+node scripts/check-sensitive.mjs --staged
+
+# 检查当前分支历史（HEAD 可达提交）
+node scripts/check-sensitive.mjs
+
+# 检查所有引用历史 / 当前已跟踪工作区文件
+node scripts/check-sensitive.mjs --all
+node scripts/check-sensitive.mjs --tree
+```
+
+脚本会检查密钥/Token、非 noreply 邮箱、本地绝对路径、工作区块 ID、手机号、敏感文件路径等；如有个性化敏感词，可写入本地 `.sensitive-words`（每行一个词，已被 `.gitignore` 忽略），脚本会自动读取。
+
 ## 设计约束
 
 - 不内置第二套记忆，不启动第二个 MemPalace stdio 写者。
