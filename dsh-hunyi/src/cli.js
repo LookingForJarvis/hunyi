@@ -50,11 +50,13 @@ init（只补缺失种子）：
   hunyi/core、hunyi/skills/*、principles/tools/projects/log/review 写入种子，
   预览 → 确认 → 写入 → 读回校验；不覆盖已有语义数据。
 
-setup opencode（薄适配）：
-  仅在 OpenCode 全局 AGENTS.md 的 <!-- hunyi:begin --> / <!-- hunyi:end -->
-  标记内写入 ≤5 行入口指针；预览 → 确认 → 备份 → 写入 → 读回。
-  不覆盖文件其他内容；--remove 可移除托管块。同时检查 opencode.json(c)
-  是否已配置本机 MemPalace remote MCP（不自动改写 OpenCode 配置）。
+setup opencode（薄适配 + 写门禁）：
+  1. 在 OpenCode 全局 AGENTS.md 的 <!-- hunyi:begin --> / <!-- hunyi:end -->
+     标记内写入 ≤5 行入口指针；不覆盖文件其他内容。
+  2. 在 opencode.json 的 permissions 末尾追加受管规则：mempalace_* → ask，
+     并按 hub readOnlyHint 为只读工具追加 allow（仅支持纯 JSON 配置）。
+  预览 → 确认 → 备份 → 写入 → 读回；--remove 移除托管块与受管 permissions。
+  不自动改写 OpenCode 的 mcp/模型/密钥等配置。
 
 doctor（只读自检）：
   检查 dsh CLI 与版本、profile 中的插件安装、MCP 配置组合、hub 健康、

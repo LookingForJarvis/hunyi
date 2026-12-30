@@ -46,17 +46,18 @@ dsh plugin --profile desktop remove dsh-hunyi
 ./bin/hunyi init --dry-run  # 只预览
 ```
 
-### OpenCode 托管块适配
+### OpenCode 托管块与写门禁适配
 
-仅在 OpenCode `AGENTS.md` 中维护 `<!-- hunyi:begin -->` / `<!-- hunyi:end -->` 之间的 ≤5 行入口指针：
+- 在 OpenCode `AGENTS.md` 中维护 `<!-- hunyi:begin -->` / `<!-- hunyi:end -->` 之间的 ≤5 行入口指针。
+- 在 `opencode.json` 的 `permissions` 末尾追加受管写门禁规则：`mempalace_* → ask`，并按 hub 的 `readOnlyHint` 为只读工具追加 `allow`（保留用户已有规则与其他配置字段）。
 
 ```bash
 ./bin/hunyi setup opencode --dry-run   # 预览
 ./bin/hunyi setup opencode             # 确认后写入（自动备份）
-./bin/hunyi setup opencode --remove    # 移除托管块
+./bin/hunyi setup opencode --remove    # 移除托管块与受管 permissions
 ```
 
-`hunyi doctor` 会检查 OpenCode 托管块是否缺失/漂移，以及 `opencode.json(c)` 是否已配置本机 MemPalace remote MCP；不会自动改写 OpenCode 配置文件。
+`hunyi doctor` 会检查 OpenCode 托管块是否缺失/漂移、`opencode.json(c)` 是否已配置本机 MemPalace remote MCP，以及 `permissions` 写门禁是否与当前 hub 工具清单一致；不自动改写 OpenCode 的 MCP 等配置。
 
 插件包自带的 `cordis.patch.yml` 会装配两行，因此标准安装命令本身就是完整安装过程：
 

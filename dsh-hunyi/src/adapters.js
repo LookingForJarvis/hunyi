@@ -1,6 +1,9 @@
 /**
- * OpenCode 薄适配：仅在 AGENTS.md 中维护带标记的托管块（≤5 行指针），
- * 并检查 opencode.json(c) 是否配置了本机 MemPalace remote MCP。
+ * OpenCode 薄适配：
+ * 1. 仅在 AGENTS.md 中维护带标记的托管块（≤5 行入口指针）；
+ * 2. 在 opencode.json 的 permissions 中追加受管写门禁规则：
+ *    mempalace_* → ask，hub 标记 readOnlyHint 的工具 → allow（规则由 setup opencode 管理）。
+ * 3. 只读检查 opencode.json(c) 是否配置了本机 MemPalace remote MCP。
  */
 import {
   chmodSync,
@@ -15,11 +18,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { confirmAction } from './confirm.js'
 import { POINTER_TEXT } from './config.js'
+import { checkHubHealth, createHubClient } from './hub.js'
 import { writeReceipt } from './init.js'
-import { hubUrls, resolveDshHome } from './paths.js'
+import { hunyiStateDir, hubUrls, resolveDshHome } from './paths.js'
 
 export const BEGIN_MARKER = '<!-- hunyi:begin -->'
 export const END_MARKER = '<!-- hunyi:end -->'
+export const OPENCODE_SERVER_NAME = 'mempalace'
 
 export class AdapterError extends Error {
   constructor(message, options = {}) {
@@ -70,7 +75,6 @@ function countOccurrences(text, needle) {
 
 /**
  * 检查 AGENTS.md 中的托管块状态。
- * @returns {{status:'absent'|'valid'|'malformed', start?:number, end?:number, inner?:string, text?:string, reason?:string}}
  */
 export function inspectManagedBlock(content) {
   const text = String(content ?? '')
@@ -111,7 +115,6 @@ export function normalizeBlockText(text) {
 
 /**
  * 在现有 AGENTS.md 文本中追加或更新托管块；只有标记区间会被改动。
- * @returns {{ok:boolean, content?:string, changed?:boolean, action?:'append'|'replace'|'unchanged', error?:string}}
  */
 export function applyManagedBlock(existing, pointerText = POINTER_TEXT, eol = '\n') {
   const original = String(existing ?? '')
@@ -160,7 +163,7 @@ export function removeManagedBlock(existing) {
 }
 
 /**
- * 轻量去除 JSONC 注释与尾随逗号（只用于读取配置做检查，不写回）。
+ * 轻量去除 JSONC 注释与尾随逗号（用于读取配置做检查；写回仅支持纯 JSON）。
  */
 export function parseJsonc(text) {
   const source = String(text ?? '')
@@ -196,7 +199,6 @@ export function parseJsonc(text) {
     out += ch
   }
 
-  // 去掉字符串外的尾随逗号
   let cleaned = ''
   inString = false
   escaped = false
@@ -224,9 +226,15 @@ export function parseJsonc(text) {
   return JSON.parse(cleaned)
 }
 
+function resolveConfigFile(paths) {
+  if (existsSync(paths.configJson)) return paths.configJson
+  if (existsSync(paths.configJsonc)) return paths.configJsonc
+  return paths.configJson
+}
+
 export function checkOpenCodeMcp(env = process.env, options = {}) {
   const paths = options.paths || opencodePaths(env)
-  const file = existsSync(paths.configJson) ? paths.configJson : paths.configJsonc
+  const file = resolveConfigFile(paths)
   const expected = options.expectedMcpUrl || hubUrls(env, options.hubUrl).mcpUrl
   if (!existsSync(file)) {
     return {
@@ -239,10 +247,7 @@ export function checkOpenCodeMcp(env = process.env, options = {}) {
   }
   try {
     const config = parseJsonc(readFileSync(file, 'utf8'))
-    const candidate =
-      config?.mcp?.servers?.mempalace ||
-      config?.mcp?.mempalace ||
-      null
+    const candidate = config?.mcp?.servers?.mempalace || config?.mcp?.mempalace || null
     const url = typeof candidate?.url === 'string' ? candidate.url.replace(/\/+$/, '') : null
     const normalizedExpected = String(expected).replace(/\/+$/, '')
     const configured = Boolean(url && url === normalizedExpected)
@@ -265,14 +270,317 @@ export function checkOpenCodeMcp(env = process.env, options = {}) {
   }
 }
 
+// ───────────────────────── OpenCode permissions 写门禁 ─────────────────────────
+
+function normalizeRule(rule) {
+  if (!rule || typeof rule !== 'object' || Array.isArray(rule)) return null
+  if (typeof rule.action !== 'string' || typeof rule.resource !== 'string' || typeof rule.effect !== 'string') {
+    return null
+  }
+  return { action: rule.action, resource: rule.resource, effect: rule.effect }
+}
+
+function ruleEquals(a, b) {
+  const left = normalizeRule(a)
+  const right = normalizeRule(b)
+  return Boolean(left && right && left.action === right.action && left.resource === right.resource && left.effect === right.effect)
+}
+
+function rulesArrayEqual(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (!ruleEquals(a[i], b[i])) return false
+  }
+  return true
+}
+
+export function buildOpenCodeGateRules(readOnlyToolNames, options = {}) {
+  const serverName = options.serverName || OPENCODE_SERVER_NAME
+  const names = [...new Set((Array.isArray(readOnlyToolNames) ? readOnlyToolNames : [])
+    .filter((name) => typeof name === 'string' && /^[A-Za-z0-9_-]+$/.test(name)))]
+    .sort()
+  return [
+    { action: `${serverName}_*`, resource: '*', effect: 'ask' },
+    ...names.map((name) => ({
+      action: `${serverName}_${name}`,
+      resource: '*',
+      effect: 'allow',
+    })),
+  ]
+}
+
+function stripTrailingGateBlock(permissions, serverName) {
+  const broad = { action: `${serverName}_*`, resource: '*', effect: 'ask' }
+  for (let i = permissions.length - 1; i >= 0; i -= 1) {
+    if (!ruleEquals(permissions[i], broad)) continue
+    const tail = permissions.slice(i + 1)
+    const allAllowedReadOnly = tail.every((rule) => {
+      const normalized = normalizeRule(rule)
+      return (
+        normalized &&
+        normalized.resource === '*' &&
+        normalized.effect === 'allow' &&
+        normalized.action.startsWith(`${serverName}_`) &&
+        normalized.action !== `${serverName}_*`
+      )
+    })
+    if (allAllowedReadOnly) return permissions.slice(0, i)
+  }
+  return permissions
+}
+
+function gateStatePath(dshHome) {
+  return path.join(hunyiStateDir(dshHome), 'opencode-gate.json')
+}
+
+function readGateState(dshHome) {
+  const file = gateStatePath(dshHome)
+  if (!existsSync(file)) return null
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8'))
+    return parsed && typeof parsed === 'object' ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+function writeGateState(dshHome, state) {
+  const file = gateStatePath(dshHome)
+  mkdirSync(path.dirname(file), { recursive: true })
+  writeFileSync(file, `${JSON.stringify(state, null, 2)}\n`, 'utf8')
+  return file
+}
+
+/**
+ * 读取 hub 的实际工具清单并取 readOnlyHint 为 true 的工具名。
+ */
+export async function fetchReadOnlyToolNames(options = {}) {
+  const env = options.env || process.env
+  const fetchImpl = options.fetchImpl || globalThis.fetch
+  const { mcpUrl, healthUrl } = hubUrls(env, options.hubUrl)
+  const timeoutMs = options.hubTimeoutMs ?? 3000
+  const health = await checkHubHealth({ healthUrl, timeoutMs, fetchImpl })
+  if (!health.ok) {
+    throw new AdapterError(`MemPalace hub 不可用，无法生成 OpenCode 写门禁白名单（${healthUrl}）：${health.error}`)
+  }
+  try {
+    const client = createHubClient({ mcpUrl, healthUrl, timeoutMs: Math.max(timeoutMs, 10000), fetchImpl })
+    const tools = await client.listTools()
+    return tools
+      .filter((tool) => tool && tool.annotations?.readOnlyHint === true && typeof tool.name === 'string')
+      .map((tool) => tool.name)
+  } catch (error) {
+    throw new AdapterError(`读取 hub 工具清单失败，无法生成 OpenCode 写门禁：${error?.message || String(error)}`)
+  }
+}
+
+/**
+ * 规划 opencode.json 的 permissions 变更（不修改文件）。
+ */
+export function planOpenCodeGateConfig(options = {}) {
+  const paths = options.paths
+  const dshHome = options.dshHome || resolveDshHome(options.env)
+  const serverName = options.serverName || OPENCODE_SERVER_NAME
+  const remove = Boolean(options.remove)
+  const configFile = resolveConfigFile(paths)
+
+  if (!existsSync(configFile)) {
+    return { ok: false, error: `未找到 OpenCode 配置文件：${configFile}` }
+  }
+  const raw = readFileSync(configFile, 'utf8')
+  let config
+  try {
+    config = JSON.parse(raw)
+  } catch {
+    return {
+      ok: false,
+      error: `${path.basename(configFile)} 不是纯 JSON（可能含注释）；为避免破坏注释和敏感配置，不自动改写 permissions。请手动添加写门禁规则或改用 opencode.json`,
+    }
+  }
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    return { ok: false, error: 'OpenCode 配置根必须是 JSON 对象' }
+  }
+  const currentHasPermissionsField = Object.prototype.hasOwnProperty.call(config, 'permissions')
+  const existing = config.permissions === undefined ? [] : config.permissions
+  if (!Array.isArray(existing)) {
+    return { ok: false, error: 'OpenCode 配置中的 permissions 必须是数组' }
+  }
+
+  const state = readGateState(dshHome)
+  const hadPermissionsField = state && typeof state.hadPermissionsField === 'boolean'
+    ? state.hadPermissionsField
+    : currentHasPermissionsField
+  const previousManaged = Array.isArray(state?.managedRules) ? state.managedRules : []
+  let base = existing.filter((rule) => !previousManaged.some((managed) => ruleEquals(managed, rule)))
+  base = stripTrailingGateBlock(base, serverName)
+
+  let rules = []
+  if (!remove) {
+    if (!Array.isArray(options.readOnlyTools)) {
+      return { ok: false, error: '缺少 hub 只读工具清单，无法生成 OpenCode 写门禁' }
+    }
+    rules = buildOpenCodeGateRules(options.readOnlyTools, { serverName })
+  }
+
+  const nextPermissions = [...base, ...rules]
+  const nextConfig = { ...config, permissions: nextPermissions }
+  if (nextPermissions.length === 0 && remove && !hadPermissionsField) {
+    delete nextConfig.permissions
+  }
+  const changed = !rulesArrayEqual(existing, nextPermissions)
+    || (remove && nextPermissions.length === 0 && !hadPermissionsField && currentHasPermissionsField)
+  return {
+    ok: true,
+    file: configFile,
+    config,
+    nextConfig,
+    changed,
+    rules,
+    readOnlyCount: rules.length > 0 ? rules.length - 1 : 0,
+    hadPermissionsField,
+    previousManaged,
+    raw,
+  }
+}
+
+/**
+ * 检查 opencode.json(c) 的写门禁权限规则。
+ */
+export function inspectOpenCodeGate(options = {}) {
+  const env = options.env || process.env
+  const paths = options.paths || opencodePaths(env)
+  const dshHome = options.dshHome || resolveDshHome(env)
+  const serverName = options.serverName || OPENCODE_SERVER_NAME
+  const configFile = resolveConfigFile(paths)
+
+  if (!existsSync(configFile)) {
+    return {
+      status: 'missing',
+      check: {
+        id: 'opencode-gate',
+        title: 'OpenCode 写门禁',
+        status: 'warn',
+        message: `未找到 OpenCode 配置文件（${configFile}）；写门禁无法配置（盲区）`,
+        fix: '先配置 OpenCode，再运行 hunyi setup opencode',
+      },
+    }
+  }
+
+  let config
+  try {
+    config = parseJsonc(readFileSync(configFile, 'utf8'))
+  } catch (error) {
+    return {
+      status: 'malformed',
+      check: {
+        id: 'opencode-gate',
+        title: 'OpenCode 写门禁',
+        status: 'warn',
+        message: `OpenCode 配置无法解析：${error?.message || String(error)}`,
+        fix: `检查 ${configFile} 的 JSON 格式`,
+      },
+    }
+  }
+  if (config.permissions !== undefined && !Array.isArray(config.permissions)) {
+    return {
+      status: 'malformed',
+      check: {
+        id: 'opencode-gate',
+        title: 'OpenCode 写门禁',
+        status: 'warn',
+        message: 'OpenCode permissions 不是数组，写门禁无法确认',
+        fix: `修正 ${configFile} 的 permissions 字段`,
+      },
+    }
+  }
+  const permissions = Array.isArray(config.permissions) ? config.permissions : []
+
+  if (!Array.isArray(options.readOnlyTools)) {
+    const broad = { action: `${serverName}_*`, resource: '*', effect: 'ask' }
+    const hasBroad = permissions.some((rule) => ruleEquals(rule, broad))
+    return hasBroad
+      ? {
+          status: 'unknown',
+          check: {
+            id: 'opencode-gate',
+            title: 'OpenCode 写门禁',
+            status: 'warn',
+            message: `已发现 ${serverName}_* → ask；但 hub 不可用，无法校验只读放行白名单（盲区）`,
+            fix: '恢复 hub 后重新运行 hunyi doctor / hunyi setup opencode',
+          },
+        }
+      : {
+          status: 'missing',
+          check: {
+            id: 'opencode-gate',
+            title: 'OpenCode 写门禁',
+            status: 'warn',
+            message: `OpenCode 写门禁 permissions 未配置（缺少 ${serverName}_* → ask）`,
+            fix: '启动 hub 后运行 hunyi setup opencode 配置写门禁',
+          },
+        }
+  }
+
+  const expected = buildOpenCodeGateRules(options.readOnlyTools, { serverName })
+  const tail = permissions.slice(-expected.length)
+  if (rulesArrayEqual(tail, expected)) {
+    return {
+      status: 'active',
+      rules: expected,
+      check: {
+        id: 'opencode-gate',
+        title: 'OpenCode 写门禁',
+        status: 'ok',
+        message: `permissions 写门禁已配置：${serverName}_* → ask；${expected.length - 1} 个只读工具 → allow（来自 hub readOnlyHint）；audit 暂无`,
+      },
+    }
+  }
+
+  const hasAnyMempalaceRule = permissions.some((rule) => {
+    const normalized = normalizeRule(rule)
+    return normalized && normalized.action.startsWith(`${serverName}_`)
+  })
+  if (!hasAnyMempalaceRule) {
+    return {
+      status: 'missing',
+      check: {
+        id: 'opencode-gate',
+        title: 'OpenCode 写门禁',
+        status: 'warn',
+        message: `OpenCode 写门禁 permissions 未配置（缺少 ${serverName}_* → ask 与只读 allow）`,
+        fix: '运行 hunyi setup opencode 配置写门禁',
+      },
+    }
+  }
+  return {
+    status: 'drifted',
+    check: {
+      id: 'opencode-gate',
+      title: 'OpenCode 写门禁',
+      status: 'warn',
+      message: 'OpenCode 写门禁 permissions 与当前 hub 工具清单不一致（可能工具清单更新或已有规则覆盖）',
+      fix: '运行 hunyi setup opencode 更新写门禁规则；确认没有手工改动 mempalace_* 权限',
+    },
+  }
+}
+
 /**
  * 只读检查 OpenCode 适配状态，供 doctor 使用。
  */
 export function inspectOpenCodeAdapter(options = {}) {
   const env = options.env || process.env
   const paths = options.paths || opencodePaths(env)
+  const dshHome = options.dshHome || resolveDshHome(env)
+  const serverName = options.serverName || OPENCODE_SERVER_NAME
   const expectedMcpUrl = options.mcpUrl || hubUrls(env, options.hubUrl).mcpUrl
   const mcp = checkOpenCodeMcp(env, { paths, expectedMcpUrl })
+  const gate = inspectOpenCodeGate({
+    env,
+    paths,
+    dshHome,
+    serverName,
+    ...(options.readOnlyTools !== undefined ? { readOnlyTools: options.readOnlyTools } : {}),
+  })
   const agentsExists = existsSync(paths.agents)
   const agents = agentsExists ? readFileSync(paths.agents, 'utf8') : ''
   const block = inspectManagedBlock(agents)
@@ -306,8 +614,8 @@ export function inspectOpenCodeAdapter(options = {}) {
       id: 'opencode-adapter',
       title: 'OpenCode 适配器',
       status: 'warn',
-      message: `OpenCode 托管块未安装（${paths.agents}）；能力：inject + mcp（gate 待实测、audit 暂无）`,
-      fix: '运行 hunyi setup opencode 预览并安装托管块',
+      message: `OpenCode 托管块未安装（${paths.agents}）`,
+      fix: '运行 hunyi setup opencode 预览并安装托管块与写门禁',
     }
   } else if (!matchesCurrent) {
     status = 'drifted'
@@ -327,17 +635,45 @@ export function inspectOpenCodeAdapter(options = {}) {
       message: `OpenCode 托管块已安装，但 MemPalace MCP 未正确配置：${mcp.error}`,
       fix: `在 ${mcp.file} 的 mcp.servers.mempalace 中配置 url = ${expectedMcpUrl}`,
     }
-  } else {
+  } else if (gate.status === 'active') {
     status = 'active'
     check = {
       id: 'opencode-adapter',
       title: 'OpenCode 适配器',
       status: 'ok',
-      message: `托管块已安装且与当前指针一致；MemPalace MCP 已配置（${mcp.url}）；能力：inject + mcp（gate 待实测、audit 暂无）`,
+      message: `托管块已安装且与当前指针一致；MemPalace MCP 已配置（${mcp.url}）；写门禁 permissions 已配置；audit 暂无`,
+    }
+  } else if (gate.status === 'missing' || gate.status === 'drifted' || gate.status === 'unknown') {
+    status = 'partial'
+    check = {
+      id: 'opencode-adapter',
+      title: 'OpenCode 适配器',
+      status: 'warn',
+      message: `托管块与 MCP 已就绪，但 OpenCode 写门禁未生效：${gate.check.message}`,
+      fix: gate.check.fix || '运行 hunyi setup opencode 更新写门禁',
+    }
+  } else {
+    status = 'partial'
+    check = {
+      id: 'opencode-adapter',
+      title: 'OpenCode 适配器',
+      status: 'warn',
+      message: `OpenCode 写门禁状态异常：${gate.check.message}`,
+      fix: gate.check.fix,
     }
   }
 
-  return { paths, mcp, agentsExists, block, matchesCurrent, status, check }
+  return {
+    paths,
+    mcp,
+    agentsExists,
+    block,
+    matchesCurrent,
+    gate,
+    gateCheck: gate.check,
+    status,
+    check,
+  }
 }
 
 function timestampForFile(date = new Date()) {
@@ -366,7 +702,7 @@ function atomicWrite(file, content, mode) {
 }
 
 /**
- * hunyi setup opencode：预览 → 确认 → 写入/移除 AGENTS.md 托管块 → 读回校验。
+ * hunyi setup opencode：预览 → 确认 → 备份 → 写入/移除 AGENTS.md 托管块 + opencode.json 写门禁 → 读回校验。
  */
 export async function runSetupOpenCode(options = {}) {
   const env = options.env || process.env
@@ -381,32 +717,69 @@ export async function runSetupOpenCode(options = {}) {
   const pointerText = options.pointerText || POINTER_TEXT
 
   const existing = existsSync(target) ? readFileSync(target, 'utf8') : ''
-  let next
-  if (remove) {
-    next = removeManagedBlock(existing)
-  } else {
-    next = applyManagedBlock(existing, pointerText)
-  }
-  if (!next.ok) throw new AdapterError(next.error)
+  const blockPlan = remove ? removeManagedBlock(existing) : applyManagedBlock(existing, pointerText)
+  if (!blockPlan.ok) throw new AdapterError(blockPlan.error)
 
-  if (!next.changed) {
+  let readOnlyTools = options.readOnlyTools
+  if (!remove && !Array.isArray(readOnlyTools)) {
+    readOnlyTools = await fetchReadOnlyToolNames({
+      env,
+      hubUrl: options.hubUrl,
+      fetchImpl: options.fetchImpl,
+      hubTimeoutMs: options.hubTimeoutMs,
+    })
+  }
+
+  const gatePlan = planOpenCodeGateConfig({
+    env,
+    paths,
+    dshHome,
+    readOnlyTools,
+    remove,
+    serverName: options.serverName || OPENCODE_SERVER_NAME,
+  })
+  if (!gatePlan.ok) throw new AdapterError(gatePlan.error)
+
+  const changed = Boolean(blockPlan.changed || gatePlan.changed)
+  if (!changed) {
     stdout.write(`OpenCode 适配：${target}\n`)
-    stdout.write(remove ? '未发现托管块，无需移除。\n' : '托管块已是最新，无需修改。\n')
+    stdout.write(`OpenCode 配置：${gatePlan.file}\n`)
+    stdout.write('托管块与写门禁均已是最新，无需修改。\n')
+    const inspected = inspectManagedBlock(existing)
+    stdout.write(`目录中指针行数：${inspected.inner ? inspected.inner.split(/\r?\n/).length : 0}（要求 ≤5）\n`)
     if (!remove) {
-      const inspected = inspectManagedBlock(next.content)
-      stdout.write(`目录中指针行数：${inspected.inner ? inspected.inner.split(/\r?\n/).length : 0}（要求 ≤5）\n`)
+      stdout.write(`写门禁规则：mempalace_* → ask；只读放行 ${gatePlan.readOnlyCount} 个（来自 hub readOnlyHint）\n`)
     }
-    return { ok: true, code: 0, action: 'unchanged', changed: false, target }
+    return { ok: true, code: 0, action: 'unchanged', changed: false, target, configFile: gatePlan.file }
   }
 
-  const block = renderManagedBlock(pointerText)
   stdout.write(`OpenCode 适配目标：${target}\n`)
-  stdout.write(`操作：${remove ? '移除托管块' : next.action === 'append' ? '追加托管块' : '更新托管块'}\n`)
-  stdout.write('仅修改托管块区间，不覆盖文件中的其他内容。\n')
-  if (!remove) {
-    stdout.write('\n将写入的托管块（指针 4 行，≤5 行）：\n')
-    stdout.write(`${block}\n`)
+  if (blockPlan.changed) {
+    stdout.write(`托管块操作：${remove ? '移除托管块' : blockPlan.action === 'append' ? '追加托管块' : '更新托管块'}\n`)
+    stdout.write('仅修改托管块区间，不覆盖文件中的其他内容。\n')
+    if (!remove) {
+      const block = renderManagedBlock(pointerText)
+      stdout.write('\n将写入的托管块（指针 4 行，≤5 行）：\n')
+      stdout.write(`${block}\n`)
+    }
+  } else {
+    stdout.write('托管块：已是最新，无需修改。\n')
   }
+
+  if (gatePlan.changed) {
+    stdout.write(`\nOpenCode 配置：${gatePlan.file}\n`)
+    if (remove) {
+      stdout.write('写门禁操作：移除 hunyi 管理的 permissions 规则（保留其他用户规则）。\n')
+    } else {
+      stdout.write('写门禁操作：在 permissions 数组末尾写入受管规则（保留其他配置与已有规则）：\n')
+      stdout.write(`  - mempalace_* → ask（拦截所有 MemPalace MCP 工具）\n`)
+      stdout.write(`  - ${gatePlan.readOnlyCount} 个读取工具 → allow（来自 hub readOnlyHint）\n`)
+      stdout.write('  写入前备份原配置；不改动 mcp、模型、密钥等其他字段。\n')
+    }
+  } else {
+    stdout.write(`OpenCode 写门禁：已是最新（只读放行 ${gatePlan.readOnlyCount} 个）。\n`)
+  }
+
   const mcp = checkOpenCodeMcp(env, { paths, expectedMcpUrl: options.expectedMcpUrl })
   if (!remove) {
     stdout.write(
@@ -418,34 +791,79 @@ export async function runSetupOpenCode(options = {}) {
 
   if (dryRun) {
     stdout.write('\n[dry-run] 未修改任何文件。\n')
-    return { ok: true, code: 0, dryRun: true, action: next.action, changed: false, target }
+    return {
+      ok: true,
+      code: 0,
+      dryRun: true,
+      action: blockPlan.action,
+      changed: false,
+      target,
+      configFile: gatePlan.file,
+    }
   }
   if (!yes) {
     const confirm = options.confirm || ((question) => confirmAction(question, {
       input: options.input || process.stdin,
       output: options.output || process.stdout,
     }))
-    const accepted = await confirm('\n确认写入以上 OpenCode 托管块变更？[y/N] ')
+    const accepted = await confirm('\n确认写入以上 OpenCode 托管块/写门禁变更？[y/N] ')
     if (!accepted) {
       stdout.write('未确认，已取消；没有修改任何文件。\n')
-      return { ok: false, code: 1, cancelled: true, action: next.action, changed: false, target }
+      return {
+        ok: false,
+        code: 1,
+        cancelled: true,
+        action: blockPlan.action,
+        changed: false,
+        target,
+        configFile: gatePlan.file,
+      }
     }
   }
 
+  const backups = []
   let mode
-  let backup = null
-  if (existsSync(target)) {
-    mode = statSync(target).mode
-    backup = writeBackup(dshHome, target, existing, now)
+  if (blockPlan.changed) {
+    if (existsSync(target)) {
+      mode = statSync(target).mode
+      backups.push(writeBackup(dshHome, target, existing, now))
+    }
+    atomicWrite(target, blockPlan.content, mode)
   }
-  atomicWrite(target, next.content, mode)
+  if (gatePlan.changed) {
+    const configMode = existsSync(gatePlan.file) ? statSync(gatePlan.file).mode : undefined
+    backups.push(writeBackup(dshHome, gatePlan.file, gatePlan.raw, now))
+    atomicWrite(gatePlan.file, `${JSON.stringify(gatePlan.nextConfig, null, 2)}\n`, configMode)
+    writeGateState(dshHome, {
+      configFile: gatePlan.file,
+      serverName: options.serverName || OPENCODE_SERVER_NAME,
+      managedRules: gatePlan.rules,
+      hadPermissionsField: gatePlan.hadPermissionsField,
+      updatedAt: now.toISOString(),
+    })
+  }
 
-  const readback = readFileSync(target, 'utf8')
-  const checked = inspectManagedBlock(readback)
+  // 读回校验
+  const readbackAgents = existsSync(target) ? readFileSync(target, 'utf8') : ''
+  const checkedBlock = inspectManagedBlock(readbackAgents)
   if (remove) {
-    if (checked.status !== 'absent') throw new AdapterError('移除后读回校验失败：托管块仍存在')
-  } else if (checked.status !== 'valid' || normalizeBlockText(checked.text) !== normalizeBlockText(block)) {
-    throw new AdapterError('写入后读回校验失败：托管块内容不一致')
+    if (checkedBlock.status !== 'absent') throw new AdapterError('移除后读回校验失败：AGENTS.md 托管块仍存在')
+  } else if (
+    checkedBlock.status !== 'valid' ||
+    normalizeBlockText(checkedBlock.text) !== normalizeBlockText(renderManagedBlock(pointerText))
+  ) {
+    throw new AdapterError('写入后读回校验失败：AGENTS.md 托管块内容不一致')
+  }
+
+  const readbackConfig = parseJsonc(readFileSync(gatePlan.file, 'utf8'))
+  const readbackPermissions = Array.isArray(readbackConfig.permissions) ? readbackConfig.permissions : []
+  if (remove) {
+    const stillManaged = gatePlan.previousManaged.some((managed) =>
+      readbackPermissions.some((rule) => ruleEquals(rule, managed)),
+    )
+    if (stillManaged) throw new AdapterError('移除后读回校验失败：仍有 hunyi 管理的 permissions 规则')
+  } else if (!rulesArrayEqual(readbackPermissions.slice(-gatePlan.rules.length), gatePlan.rules)) {
+    throw new AdapterError('写入后读回校验失败：opencode.json 写门禁规则不一致')
   }
 
   const receipt = writeReceipt(
@@ -453,24 +871,39 @@ export async function runSetupOpenCode(options = {}) {
     'opencode-setup',
     {
       kind: 'opencode-setup',
-      action: next.action,
+      action: nextActionLabel(blockPlan, gatePlan, remove),
       target,
-      backup,
+      configFile: gatePlan.file,
+      backups,
       pointerLines: pointerText.split(/\r?\n/).length,
+      gateChanged: gatePlan.changed,
+      gateRulesCount: remove ? 0 : gatePlan.rules.length,
+      readOnlyAllowCount: remove ? 0 : gatePlan.readOnlyCount,
       mcpConfigured: mcp.configured,
     },
     { now },
   )
-  stdout.write(`\n完成：${target} 已读回校验。\n`)
-  if (backup) stdout.write(`备份：${backup}\n`)
+  stdout.write(`\n完成：${target}${gatePlan.changed ? ' 与 ' + gatePlan.file : ''} 已读回校验。\n`)
+  for (const backup of backups) stdout.write(`备份：${backup}\n`)
   if (receipt) stdout.write(`回执：${receipt}\n`)
   return {
     ok: true,
     code: 0,
-    action: next.action,
+    action: nextActionLabel(blockPlan, gatePlan, remove),
     changed: true,
+    blockChanged: blockPlan.changed,
+    gateChanged: gatePlan.changed,
     target,
-    backup,
+    configFile: gatePlan.file,
+    backups,
+    backup: backups[0] || null,
     receipt,
   }
+}
+
+function nextActionLabel(blockPlan, gatePlan, remove) {
+  if (remove) return gatePlan.changed || blockPlan.changed ? 'remove' : 'unchanged'
+  if (!blockPlan.changed && !gatePlan.changed) return 'unchanged'
+  if (blockPlan.changed && gatePlan.changed) return `${blockPlan.action}+gate`
+  return blockPlan.changed ? blockPlan.action : 'gate'
 }

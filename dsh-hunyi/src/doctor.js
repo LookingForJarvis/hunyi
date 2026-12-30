@@ -147,16 +147,27 @@ function findExistingParent(dir) {
   }
 }
 
-function buildAdapterList({ dshVersion, pluginInstalled, profile, dshHome, opencodeStatus = 'not-managed' }) {
+function buildAdapterList({
+  dshVersion,
+  pluginInstalled,
+  profile,
+  dshHome,
+  opencodeStatus = 'not-managed',
+  opencodeGateActive = false,
+}) {
   const manifestFile = path.join(hunyiRootDir(dshHome), 'adapters.json')
   const manifest = readJsonFile(manifestFile)
+  const opencodeCapabilities = opencodeGateActive
+    ? ['inject', 'mcp', 'gate']
+    : ['inject', 'mcp']
+  const opencodePending = opencodeGateActive ? [] : ['gate']
   const opencodeNotes = {
-    active: '托管块已安装且与当前指针一致；MemPalace MCP 已配置；gate 待实测，audit 暂无',
-    partial: '托管块已安装，但 MemPalace MCP 未正确配置；gate 待实测，audit 暂无',
+    active: '托管块已安装且与当前指针一致；MemPalace MCP 已配置；写门禁由 OpenCode permissions 提供；audit 暂无',
+    partial: '托管块/MCP 已就绪，但 OpenCode 写门禁 permissions 未生效；运行 hunyi setup opencode',
     drifted: '托管块与当前指针不一致，运行 hunyi setup opencode 更新',
     malformed: 'AGENTS.md 托管块标记异常，需要人工修复',
-    'not-managed': '未安装 OpenCode 托管块；gate 待实测，audit 暂无',
-  }[opencodeStatus] || '未安装 OpenCode 托管块；gate 待实测，audit 暂无'
+    'not-managed': '未安装 OpenCode 托管块；写门禁与审计未接入',
+  }[opencodeStatus] || '未安装 OpenCode 托管块；写门禁与审计未接入'
   const builtin = [
     {
       name: 'dsh',
@@ -167,8 +178,8 @@ function buildAdapterList({ dshVersion, pluginInstalled, profile, dshHome, openc
     },
     {
       name: 'opencode',
-      capabilities: ['inject', 'mcp'],
-      pending: ['gate'],
+      capabilities: opencodeCapabilities,
+      ...(opencodePending.length > 0 ? { pending: opencodePending } : {}),
       status: opencodeStatus,
       version: null,
       notes: opencodeNotes,
@@ -481,6 +492,7 @@ export async function runDoctor(options = {}) {
 
   let whitelist = null
   let whitelistCache = null
+  let readOnlyTools = Array.isArray(options.readOnlyTools) ? options.readOnlyTools : null
   if (!health.ok) {
     checks.push({
       id: 'whitelist',
@@ -498,6 +510,9 @@ export async function runDoctor(options = {}) {
         fetchImpl,
       })
       const tools = await client.listTools()
+      readOnlyTools = tools
+        .filter((tool) => tool && tool.annotations?.readOnlyHint === true && typeof tool.name === 'string')
+        .map((tool) => tool.name)
       whitelist = buildWhitelist(tools, { prefix: 'mcp__mempalace__' })
       const cacheFile = whitelistCachePath(dshHome)
       const cache = readJsonFile(cacheFile)
@@ -582,11 +597,14 @@ export async function runDoctor(options = {}) {
 
   const opencodeInfo = inspectOpenCodeAdapter({
     env,
+    dshHome,
     ...(options.hubUrl ? { hubUrl: options.hubUrl } : {}),
     ...(options.opencodePaths ? { paths: options.opencodePaths } : {}),
     ...(options.mcpUrl ? { mcpUrl: options.mcpUrl } : {}),
+    ...(readOnlyTools ? { readOnlyTools } : {}),
   })
   checks.push(opencodeInfo.check)
+  if (opencodeInfo.gateCheck) checks.push(opencodeInfo.gateCheck)
 
   const adapterInfo = buildAdapterList({
     dshVersion,
@@ -594,6 +612,7 @@ export async function runDoctor(options = {}) {
     profile,
     dshHome,
     opencodeStatus: opencodeInfo.status,
+    opencodeGateActive: opencodeInfo.gate.status === 'active',
   })
   if (adapterInfo.manifestPresent && adapterInfo.manifestError) {
     checks.push({

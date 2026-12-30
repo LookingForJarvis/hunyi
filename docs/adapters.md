@@ -18,7 +18,7 @@
 | agent | 接入方式 | 能力声明 | 说明 |
 | --- | --- | --- | --- |
 | **dsh** | 插件：`systemPrompt.section()` + mcp-client + `tools/pre-execute` + 审计 | `inject` / `mcp` / `gate` / `audit` 全有 | 主载体与总装配器 |
-| **OpenCode** | 全局/项目 `AGENTS.md` 托管块 + MCP 配置 | `inject` + `mcp`；`gate` 待实测；`audit` 暂无 | 规则更新无需改入口文件；托管块只放不超过 5 行的指针 |
+| **OpenCode** | 全局/项目 `AGENTS.md` 托管块 + MCP 配置 + `permissions` 写门禁 | `inject` + `mcp` + `gate`；`audit` 暂无 | 规则更新无需改入口文件；托管块只放不超过 5 行的指针；写门禁由 OpenCode permissions 提供 |
 | **思源侧边 agent** | 规则文档或 `AGENTS.md` 指针；能否接 MCP 待核实 | 弱；先按只读素材/人工查询 | 不承诺强制写门禁；不自动改智能体配置 |
 | 其他 MCP 客户端 | 自行配置连接 `http://127.0.0.1:8765/mcp` | 按实际声明 | 不依赖 dsh 常驻；运行时直接连 hub |
 
@@ -38,11 +38,12 @@ OpenCode 等入口只改带标记的托管块，不覆盖用户已有内容；�
 
 ### 已实现的 OpenCode 薄适配
 
-- 命令：`hunyi setup opencode`（预览 → 确认 → 备份 → 写入 → 读回）；`--dry-run` 只预览，`--remove` 移除托管块。
-- 目标文件：`~/.config/opencode/AGENTS.md`；只改标记区间，写入前备份到 `$DSH_HOME/hunyi/state/backups/opencode/`，并生成回执。
-- 指针内容与 dsh 入口指针一致（4 行，≤5 行）；不复制规则正文。
-- `hunyi doctor` 检查：托管块缺失/漂移/标记异常，以及 `opencode.json(c)` 的 `mcp.servers.mempalace.url` 是否指向本机 hub。不自动改写 OpenCode 配置文件。
-- 能力声明：`inject` + `mcp`；`gate` 待实测，`audit` 暂无。
+- 命令：`hunyi setup opencode`（预览 → 确认 → 备份 → 写入 → 读回）；`--dry-run` 只预览，`--remove` 移除托管块与受管 permissions。
+- 托管块：`~/.config/opencode/AGENTS.md`，只改标记区间；指针与 dsh 入口指针一致（4 行，≤5 行），不复制规则正文。
+- 写门禁：`~/.config/opencode/opencode.json` 的 `permissions` 末尾追加受管规则：`mempalace_* → ask`（覆盖全部 MemPalace MCP 工具），以及按 hub `readOnlyHint` 生成的只读工具 `allow`。保留用户已有规则和其他配置字段；仅支持纯 JSON 配置（JSONC 不自动改写，避免丢注释）。
+- 每次写入前备份到 `$DSH_HOME/hunyi/state/backups/opencode/`，并生成回执；`$DSH_HOME/hunyi/state/opencode-gate.json` 记录受管规则用于幂等更新/移除。
+- `hunyi doctor` 检查：托管块缺失/漂移/标记异常、`opencode.json(c)` 的 `mcp.servers.mempalace.url`、`permissions` 写门禁是否与当前 hub 工具清单一致。不自动改写 OpenCode 的 MCP 等配置。
+- 能力声明：`inject` + `mcp` + `gate`；`audit` 暂无。
 
 ## 统一管理：适配器清单与 doctor
 

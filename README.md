@@ -62,17 +62,20 @@ node bin/hunyi doctor --profile desktop
 - 插件包自带的 `cordis.patch.yml` 已包含 MemPalace MCP、入口指针、写门禁与审计配置，安装即生效；安装不依赖 `hunyi setup`。
 - 安装或更新后重启一次 dsh 桌面端。
 
-### OpenCode 托管块适配
+### OpenCode 托管块与写门禁
 
-OpenCode 只维护 `~/.config/opencode/AGENTS.md` 中带标记的托管块（4 行入口指针），不覆盖文件其他内容：
+OpenCode 适配只维护两部分：
+
+- `~/.config/opencode/AGENTS.md` 中带标记的托管块（4 行入口指针），不覆盖文件其他内容
+- `~/.config/opencode/opencode.json` 的 `permissions`：追加 `mempalace_* → ask`，并按 hub `readOnlyHint` 为只读工具追加 `allow`；其他配置字段（含 MCP 密钥）不动
 
 ```bash
-./bin/hunyi setup opencode --dry-run   # 预览将写入的托管块
+./bin/hunyi setup opencode --dry-run   # 预览托管块与写门禁规则
 ./bin/hunyi setup opencode             # 预览 → 确认 → 备份 → 写入 → 读回
-./bin/hunyi setup opencode --remove    # 移除托管块（确认后）
+./bin/hunyi setup opencode --remove    # 移除托管块与受管 permissions 规则
 ```
 
-写入前会备份原文件到 `$DSH_HOME/hunyi/state/backups/opencode/`；`opencode.json(c)` 中的本机 MemPalace remote MCP 配置由 `doctor` 检查，不会自动改写。OpenCode 能力声明为 `inject` + `mcp`（`gate` 待实测、`audit` 暂无）。
+写入前会备份原文件到 `$DSH_HOME/hunyi/state/backups/opencode/`。`opencode.json(c)` 中的本机 MemPalace remote MCP 配置由 `doctor` 检查，不会自动改写。OpenCode 能力声明为 `inject` + `mcp` + `gate`（写门禁由 OpenCode permissions 提供；`audit` 暂无）。修改后重启 OpenCode 或新建会话生效。
 
 ## 使用方式
 
@@ -142,7 +145,7 @@ node bin/hunyi doctor --audit-dir <dir>       # 指定检查的审计目录
 
 写入门禁会自动生效：只读的 MemPalace 工具调用直接放行；非只读调用（写入、更新、删除等）会弹出确认，未确认不会执行。只读白名单来自 hub 的 `tools/list` 与 `readOnlyHint`；白名单不可用时按 fail-closed 处理。
 
-> 当前 v0.1 已具备：入口指针、MemPalace MCP 读取/写门禁、本地审计、`install`/`init`/`setup opencode`/`help`/`doctor`、8 个 `hunyi/*` 种子定义与 OpenCode 托管块薄适配。剩余为真实会话验收、写门禁实测与发布收尾。
+> 当前 v0.1 已具备：入口指针、MemPalace MCP 读取/写门禁、本地审计、`install`/`init`/`setup opencode`/`help`/`doctor`、8 个 `hunyi/*` 种子定义，以及 OpenCode 的托管块 + permissions 写门禁适配。剩余为真实会话验收、token/拒绝路径实测与发布收尾。
 
 ## 文档
 
