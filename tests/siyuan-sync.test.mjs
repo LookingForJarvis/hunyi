@@ -1,0 +1,392 @@
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { test } from 'node:test'
+import { sink } from './helpers/mock-hub.mjs'
+import {
+  planSectionMerge,
+  readSiyuanProjects,
+  readSiyuanTools,
+  runSyncSiyuan,
+} from '../dsh-hunyi/src/siyuan-sync.js'
+
+const TOOL_SEED = `# 浑仪 · 工具注册表（hunyi/tools）
+
+## 字段
+| 字段 | 说明 |
+| --- | --- |
+| 名称 | 工具全名 |
+
+## 工具
+
+（尚未登记工具）
+`
+
+const PROJECT_SEED = `# 浑仪 · 项目与待办（hunyi/projects）
+
+## 约定
+- 名称、状态、下一步、卡点。
+
+## 项目
+
+### 手工项目
+- 名称：手工项目
+- 状态：进行中
+- 下一步：人工维护
+`
+
+function makeFixture(options = {}) {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'hunyi-sync-'))
+  const home = path.join(root, 'home')
+  const workspace = path.join(root, 'siyuan')
+  const configDir = path.join(home, '.config', 'siyuan')
+  const dshHome = path.join(home, '.dsh')
+  mkdirSync(path.join(workspace, 'conf'), { recursive: true })
+  mkdirSync(path.join(workspace, 'data', 'ai'), { recursive: true })
+  mkdirSync(configDir, { recursive: true })
+  writeFileSync(path.join(configDir, 'workspace.json'), JSON.stringify([workspace]))
+  writeFileSync(path.join(configDir, 'port.json'), JSON.stringify({ '1': '51676' }))
+  writeFileSync(path.join(workspace, 'conf', 'conf.json'), JSON.stringify({
+    system: { workspaceDir: workspace },
+    ai: { mcp: { servers: [] }, agent: { approvalPolicy: { default: 'risk', overrides: {} } } },
+  }))
+
+  const docs = {
+    'doc-tools': {
+      id: 'doc-tools',
+      hpath: '/概念笔记(N)/工具/个人工具总管',
+      content: '个人工具总管',
+      kramdown: '<div data-type="NodeAttributeView" data-av-id="av-tools"></div>\n',
+    },
+    'doc-proj-1': {
+      id: 'doc-proj-1',
+      hpath: '/项目/项目一',
+      content: '项目一',
+      updated: '20261230120000',
+      kramdown: '# 项目一\n\n> 项目一的摘要\n\n下一步：做 A\n卡点：等接口\n',
+    },
+    'doc-proj-2': {
+      id: 'doc-proj-2',
+      hpath: '/项目/项目二完成',
+      content: '项目二完成',
+      updated: '20261231123000',
+      kramdown: '# 项目二完成\n\n> 已交付并合并\n',
+    },
+    'doc-empty': {
+      id: 'doc-empty',
+      hpath: '/项目/空容器',
+      content: '空容器',
+      updated: '20261201000000',
+      kramdown: '# 空容器\n\n',
+    },
+  }
+
+  const av = {
+    id: 'av-tools',
+    name: '个人工具总管',
+    keyValues: [
+      {
+        key: { name: '名称', type: 'block' },
+        values: [
+          { id: 'r1', blockID: 'row-1', type: 'block', block: { content: '工具A' } },
+          { id: 'r2', blockID: 'row-2', type: 'block', block: { content: '工具B' } },
+        ],
+      },
+      {
+        key: { name: '类别', type: 'select' },
+        values: [
+          { blockID: 'row-1', type: 'select', mSelect: [{ content: '命令行' }] },
+          { blockID: 'row-2', type: 'select', mSelect: [{ content: '在线服务' }] },
+        ],
+      },
+      {
+        key: { name: '用途', type: 'text' },
+        values: [
+          { blockID: 'row-1', type: 'text', text: { content: '做 A 的工具' } },
+          { blockID: 'row-2', type: 'text', text: { content: '做 B 的服务' } },
+        ],
+      },
+      {
+        key: { name: '状态', type: 'select' },
+        values: [
+          { blockID: 'row-1', type: 'select', mSelect: [{ content: '在用' }] },
+          { blockID: 'row-2', type: 'select', mSelect: [{ content: '待评估' }] },
+        ],
+      },
+      {
+        key: { name: '链接', type: 'url' },
+        values: [
+          { blockID: 'row-1', type: 'url', url: { content: 'https://example.test/a' } },
+          { blockID: 'row-2', type: 'url', url: { content: 'https://example.test/b' } },
+        ],
+      },
+    ],
+  }
+
+  const drawers = new Map([
+    ['drawer-tools', { id: 'drawer-tools', key: 'hunyi/tools', content: TOOL_SEED }],
+    ['drawer-projects', { id: 'drawer-projects', key: 'hunyi/projects', content: options.projectSeed || PROJECT_SEED }],
+  ])
+  if (options.toolsSeed) drawers.get('drawer-tools').content = options.toolsSeed
+
+  const hubCalls = []
+  const siyuanCalls = []
+  const fetchImpl = async (url, init = {}) => {
+    const target = String(url)
+    if (target.startsWith('http://127.0.0.1:8765')) {
+      if (target.endsWith('/healthz')) return new Response('ok', { status: 200 })
+      const message = JSON.parse(init.body)
+      if (message.method === 'initialize') {
+        return new Response(JSON.stringify({
+          jsonrpc: '2.0', id: message.id,
+          result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'mock' } },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (message.method === 'notifications/initialized') return new Response(null, { status: 202 })
+      if (message.method === 'tools/call') {
+        const { name, arguments: args } = message.params
+        hubCalls.push({ name, args })
+        const reply = (result) => new Response(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }), {
+          status: 200, headers: { 'content-type': 'application/json' },
+        })
+        if (name === 'mempalace_list_drawers') {
+          const list = [...drawers.values()].map((d) => ({
+            drawer_id: d.id,
+            wing: 'wing_hunyi',
+            room: 'technical',
+            content_preview: d.content.slice(0, 120),
+            metadata: { source_file: d.key, wing: 'wing_hunyi', room: 'technical' },
+          }))
+          return reply({ content: [{ type: 'text', text: JSON.stringify({ drawers: list, total: list.length }) }] })
+        }
+        if (name === 'mempalace_get_drawer') {
+          const drawer = drawers.get(args.drawer_id)
+          if (!drawer) return reply({ isError: true, content: [{ type: 'text', text: 'not found' }] })
+          return reply({ content: [{ type: 'text', text: JSON.stringify({ drawer_id: drawer.id, content: drawer.content }) }] })
+        }
+        if (name === 'mempalace_update_drawer') {
+          const drawer = drawers.get(args.drawer_id)
+          if (!drawer) return reply({ isError: true, content: [{ type: 'text', text: 'not found' }] })
+          drawer.content = args.content
+          return reply({ content: [{ type: 'text', text: JSON.stringify({ success: true, drawer_id: drawer.id }) }] })
+        }
+      }
+      throw new Error(`unexpected hub call ${message.method}`)
+    }
+
+    const apiPath = new URL(target).pathname
+    const body = init.body ? JSON.parse(init.body) : {}
+    siyuanCalls.push({ apiPath, body })
+    const ok = (data) => new Response(JSON.stringify({ code: 0, msg: '', data }), {
+      status: 200, headers: { 'content-type': 'application/json' },
+    })
+    if (apiPath === '/api/system/getConf') {
+      return ok({ conf: { system: { workspaceDir: workspace }, ai: { mcp: { servers: [] }, agent: { approvalPolicy: { default: 'risk', overrides: {} } } } } })
+    }
+    if (apiPath === '/api/query/sql') {
+      const stmt = body.stmt
+      if (stmt.includes("hpath = '/概念笔记(N)/工具/个人工具总管'")) {
+        return ok([docs['doc-tools']])
+      }
+      if (stmt.includes("hpath LIKE")) {
+        return ok([docs['doc-proj-1'], docs['doc-proj-2'], docs['doc-empty']])
+      }
+      return ok([])
+    }
+    if (apiPath === '/api/block/getBlockKramdown') {
+      const doc = Object.values(docs).find((item) => item.id === body.id)
+      return ok({ kramdown: doc?.kramdown || '' })
+    }
+    if (apiPath === '/api/av/getAttributeView') {
+      return ok({ av })
+    }
+    throw new Error(`unexpected siyuan api ${apiPath}`)
+  }
+
+  const env = {
+    HOME: home,
+    DSH_HOME: dshHome,
+    SIYUAN_CONFIG_DIR: configDir,
+    SIYUAN_WORKSPACE: workspace,
+    PATH: '/usr/bin:/bin',
+  }
+  return { root, home, workspace, dshHome, env, fetchImpl, hubCalls, siyuanCalls, drawers, av, docs }
+}
+
+test('planSectionMerge 只替换带来源标记的受管条目并保留手工条目', () => {
+  const current = `# 示例
+
+## 工具
+
+### 手工工具
+- 名称：手工工具
+- 状态：在用
+
+### 旧受管工具
+- 名称：旧受管工具
+- 状态：在用
+- 来源：思源 /旧路径
+
+（尚未登记工具）
+`
+  const plan = planSectionMerge(current, {
+    heading: '工具',
+    placeholder: '（尚未登记工具）',
+    fieldOrder: ['名称', '状态', '备注'],
+    entries: [
+      { name: '工具A', fields: { 名称: '工具A', 状态: '在用', 备注: '来自新表', 来源: '思源 /工具/个人工具总管' } },
+      { name: '旧受管工具', fields: { 名称: '旧受管工具', 状态: '待评估', 来源: '思源 /工具/个人工具总管' } },
+    ],
+  })
+  assert.equal(plan.changed, true)
+  assert.equal(plan.manualCount, 1)
+  assert.deepEqual(plan.added, ['工具A'])
+  assert.deepEqual(plan.updated, ['旧受管工具'])
+  assert.deepEqual(plan.removed, [])
+  assert.match(plan.content, /### 手工工具/)
+  assert.match(plan.content, /### 工具A/)
+  assert.match(plan.content, /- 名称：工具A/)
+  assert.match(plan.content, /- 状态：待评估/)
+  assert.ok(!plan.content.includes('来源：思源 /旧路径'))
+
+  const removed = planSectionMerge(plan.content, {
+    heading: '工具',
+    placeholder: '（尚未登记工具）',
+    fieldOrder: ['名称', '状态'],
+    entries: [{ name: '工具A', fields: { 名称: '工具A', 状态: '在用', 来源: '思源 /工具/个人工具总管' } }],
+  })
+  assert.deepEqual(removed.removed, ['旧受管工具'])
+  assert.ok(!removed.content.includes('旧受管工具'))
+  assert.ok(removed.content.includes('手工工具'))
+})
+
+test('readSiyuanTools 按固定路径解析 AttributeView 行', async () => {
+  const fx = makeFixture()
+  const client = {
+    async post(apiPath, body) {
+      const response = await fx.fetchImpl(`http://127.0.0.1:51676${apiPath}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      return (await response.json()).data
+    },
+  }
+  const result = await readSiyuanTools(client)
+  assert.equal(result.tools.length, 2)
+  assert.equal(result.tools[0].name, '工具A')
+  assert.equal(result.tools[0].fields['类别'], '命令行')
+  assert.equal(result.tools[0].fields['链接'], 'https://example.test/a')
+  assert.equal(result.tools[0].fields['来源'], '思源 /概念笔记(N)/工具/个人工具总管')
+  assert.equal(result.sources[0].avId, 'av-tools')
+})
+
+test('runSyncSiyuan 预览/取消/确认识别 tools 与 projects 并保留手工条目', async () => {
+  const fx = makeFixture()
+  const out = sink()
+  const dry = await runSyncSiyuan({
+    env: fx.env,
+    dshHome: fx.dshHome,
+    fetchImpl: fx.fetchImpl,
+    dryRun: true,
+    stdout: out,
+    now: new Date(2026, 0, 1),
+  })
+  assert.equal(dry.code, 0)
+  assert.equal(dry.changed, false)
+  assert.equal(fx.drawers.get('drawer-tools').content, TOOL_SEED)
+  assert.equal(fx.drawers.get('drawer-projects').content, PROJECT_SEED)
+  assert.match(out.text, /识别 2 个工具/)
+  assert.match(out.text, /识别 2 个项目/)
+  assert.match(out.text, /跳过 1 个无正文目录容器/)
+  assert.match(out.text, /\[dry-run\]/)
+  assert.equal(fx.hubCalls.filter((call) => call.name === 'mempalace_update_drawer').length, 0)
+
+  const cancel = await runSyncSiyuan({
+    env: fx.env,
+    dshHome: fx.dshHome,
+    fetchImpl: fx.fetchImpl,
+    confirm: async () => false,
+    stdout: sink(),
+  })
+  assert.equal(cancel.cancelled, true)
+  assert.equal(fx.hubCalls.filter((call) => call.name === 'mempalace_update_drawer').length, 0)
+
+  const applied = await runSyncSiyuan({
+    env: fx.env,
+    dshHome: fx.dshHome,
+    fetchImpl: fx.fetchImpl,
+    yes: true,
+    stdout: sink(),
+    now: new Date(2026, 0, 1),
+  })
+  assert.equal(applied.ok, true)
+  assert.equal(applied.changed, true)
+  assert.equal(fx.hubCalls.filter((call) => call.name === 'mempalace_update_drawer').length, 2)
+  assert.equal(applied.backups.length, 2)
+  for (const backup of applied.backups) assert.ok(existsSync(backup))
+  assert.ok(applied.receipt && existsSync(applied.receipt))
+
+  const toolsContent = fx.drawers.get('drawer-tools').content
+  assert.match(toolsContent, /### 工具A/)
+  assert.match(toolsContent, /- 类别：命令行/)
+  assert.match(toolsContent, /### 工具B/)
+  assert.ok(!toolsContent.includes('（尚未登记工具）'))
+
+  const projectsContent = fx.drawers.get('drawer-projects').content
+  assert.match(projectsContent, /### 手工项目/)
+  assert.match(projectsContent, /### 项目一/)
+  assert.match(projectsContent, /- 状态：进行中/)
+  assert.match(projectsContent, /- 立项理由：项目一的摘要/)
+  assert.match(projectsContent, /- 下一步：做 A/)
+  assert.match(projectsContent, /- 卡点：等接口/)
+  assert.match(projectsContent, /- 最近更新：2026-12-30/)
+  assert.match(projectsContent, /### 项目二完成/)
+  assert.match(projectsContent, /- 状态：完成/)
+  assert.ok(!projectsContent.includes('空容器'))
+
+  const idempotent = await runSyncSiyuan({
+    env: fx.env,
+    dshHome: fx.dshHome,
+    fetchImpl: fx.fetchImpl,
+    yes: true,
+    stdout: sink(),
+  })
+  assert.equal(idempotent.changed, false)
+})
+
+test('--only 与异常输入', async () => {
+  const fx = makeFixture()
+  const onlyTools = await runSyncSiyuan({
+    env: fx.env,
+    dshHome: fx.dshHome,
+    fetchImpl: fx.fetchImpl,
+    only: 'tools',
+    yes: true,
+    stdout: sink(),
+  })
+  assert.equal(onlyTools.ok, true)
+  assert.equal(fx.drawers.get('drawer-projects').content, PROJECT_SEED)
+  assert.equal(fx.hubCalls.filter((call) => call.name === 'mempalace_update_drawer').length, 1)
+  await assert.rejects(
+    () => runSyncSiyuan({ env: fx.env, fetchImpl: fx.fetchImpl, only: 'bad', stdout: sink() }),
+    /无效的 --only/,
+  )
+})
+
+test('readSiyuanProjects 在项目表缺失时抛出可读错误', async () => {
+  const fx = makeFixture()
+  const client = {
+    async post(apiPath, body) {
+      if (apiPath === '/api/query/sql' && body.stmt.includes('hpath = ')) return []
+      const response = await fx.fetchImpl(`http://127.0.0.1:51676${apiPath}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+      return (await response.json()).data
+    },
+  }
+  await assert.rejects(() => readSiyuanTools(client), /思源工具表不存在/)
+})
