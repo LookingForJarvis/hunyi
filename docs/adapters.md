@@ -40,6 +40,7 @@ OpenCode 等入口只改带标记的托管块，不覆盖用户已有内容；�
 
 - 命令：`hunyi setup opencode`（预览 → 确认 → 备份 → 写入 → 读回）；`--dry-run` 只预览，`--remove` 移除托管块与受管 permissions。
 - 托管块：`~/.config/opencode/AGENTS.md`，只改标记区间；指针与 dsh 入口指针一致（4 行，≤5 行），不复制规则正文。
+- MCP：纯 JSON 配置下自动补齐/更新 `mcp.servers.mempalace`（remote，`http://127.0.0.1:8765/mcp`）；保留其他 MCP 服务与 headers/密钥。
 - 写门禁：`~/.config/opencode/opencode.json` 的 `permissions` 末尾追加受管规则：`mempalace_* → ask`（覆盖全部 MemPalace MCP 工具），以及按 hub `readOnlyHint` 生成的只读工具 `allow`。保留用户已有规则和其他配置字段；仅支持纯 JSON 配置（JSONC 不自动改写，避免丢注释）。
 - 每次写入前备份到 `$DSH_HOME/hunyi/state/backups/opencode/`，并生成回执；`$DSH_HOME/hunyi/state/opencode-gate.json` 记录受管规则用于幂等更新/移除。
 - `hunyi doctor` 检查：托管块缺失/漂移/标记异常、`opencode.json(c)` 的 `mcp.servers.mempalace.url`、`permissions` 写门禁是否与当前 hub 工具清单一致。不自动改写 OpenCode 的 MCP 等配置。

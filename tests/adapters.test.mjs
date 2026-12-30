@@ -161,6 +161,54 @@ test('planOpenCodeGateConfig 保留用户规则，幂等追加/移除受管规�
   ])
 })
 
+test('planOpenCodeGateConfig 可补齐缺失的 MemPalace MCP，移除时保留用户已有 MCP', () => {
+  const { env, dshHome, paths } = makeEnv()
+  writeOpencodeConfig(paths, JSON.stringify({
+    mcp: { servers: { other: { type: 'remote', url: 'http://127.0.0.1:9999/mcp' } } },
+    permissions: [],
+  }, null, 2))
+  const plan = planOpenCodeGateConfig({ env, paths, dshHome, readOnlyTools: READ_ONLY })
+  assert.equal(plan.ok, true)
+  assert.equal(plan.mcpChanged, true)
+  assert.equal(plan.addedMcpServer, true)
+  assert.equal(plan.changed, true)
+  assert.deepEqual(plan.nextConfig.mcp.servers.other, { type: 'remote', url: 'http://127.0.0.1:9999/mcp' })
+  assert.deepEqual(plan.nextConfig.mcp.servers.mempalace, { type: 'remote', url: 'http://127.0.0.1:8765/mcp' })
+
+  // 写入后记录状态，模拟 --remove
+  writeFileSync(paths.configJson, `${JSON.stringify(plan.nextConfig, null, 2)}\n`)
+  const stateDir = path.join(dshHome, 'hunyi', 'state')
+  mkdirSync(stateDir, { recursive: true })
+  writeFileSync(path.join(stateDir, 'opencode-gate.json'), JSON.stringify({
+    configFile: paths.configJson,
+    serverName: 'mempalace',
+    managedRules: plan.rules,
+    addedMcpServer: true,
+    hadPermissionsField: true,
+  }))
+  const removed = planOpenCodeGateConfig({ env, paths, dshHome, remove: true })
+  assert.equal(removed.ok, true)
+  assert.equal(removed.removedMcpServer, true)
+  assert.equal(removed.nextConfig.mcp.servers.mempalace, undefined)
+  assert.deepEqual(removed.nextConfig.mcp.servers.other, { type: 'remote', url: 'http://127.0.0.1:9999/mcp' })
+
+  // 用户原本就有的 mempalace MCP 在 --remove 时保留
+  writeOpencodeConfig(paths, JSON.stringify({
+    mcp: { servers: { mempalace: { type: 'remote', url: 'http://127.0.0.1:8765/mcp' } } },
+  }))
+  writeFileSync(path.join(stateDir, 'opencode-gate.json'), JSON.stringify({
+    configFile: paths.configJson,
+    serverName: 'mempalace',
+    managedRules: [],
+    addedMcpServer: false,
+    hadPermissionsField: false,
+  }))
+  const keep = planOpenCodeGateConfig({ env, paths, dshHome, remove: true })
+  assert.equal(keep.ok, true)
+  assert.equal(keep.removedMcpServer, false)
+  assert.ok(keep.nextConfig.mcp.servers.mempalace)
+})
+
 test('planOpenCodeGateConfig 拒绝改写含注释的 JSONC 配置', () => {
   const { env, dshHome, paths } = makeEnv()
   const jsonc = path.join(paths.dir, 'opencode.jsonc')

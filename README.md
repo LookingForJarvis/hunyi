@@ -9,7 +9,8 @@
 ### 开发与测试
 
 ```bash
-npm test                 # 单元测试（Node 内置 test runner，零依赖）
+npm test                 # 单元测试（Node 内置 test runner，零依赖；含 CLI 端到端测试）
+npm run test:e2e         # 只跑命令行端到端测试（mock hub + mock SiYuan，不触碰真实数据）
 ```
 
 ### 从零一条命令安装（推荐）
@@ -64,10 +65,10 @@ node bin/hunyi doctor --profile desktop
 
 ### OpenCode 托管块与写门禁
 
-OpenCode 适配只维护两部分：
+OpenCode 适配维护两部分：
 
 - `~/.config/opencode/AGENTS.md` 中带标记的托管块（4 行入口指针），不覆盖文件其他内容
-- `~/.config/opencode/opencode.json` 的 `permissions`：追加 `mempalace_* → ask`，并按 hub `readOnlyHint` 为只读工具追加 `allow`；其他配置字段（含 MCP 密钥）不动
+- `~/.config/opencode/opencode.json`：缺失/不一致时补齐 `mcp.servers.mempalace`（remote，`http://127.0.0.1:8765/mcp`），并在 `permissions` 末尾追加 `mempalace_* → ask` 与只读工具 `allow`；保留其他配置字段（含其他 MCP 服务与密钥）
 
 ```bash
 ./bin/hunyi setup opencode --dry-run   # 预览托管块与写门禁规则
@@ -75,7 +76,7 @@ OpenCode 适配只维护两部分：
 ./bin/hunyi setup opencode --remove    # 移除托管块与受管 permissions 规则
 ```
 
-写入前会备份原文件到 `$DSH_HOME/hunyi/state/backups/opencode/`。`opencode.json(c)` 中的本机 MemPalace remote MCP 配置由 `doctor` 检查，不会自动改写。OpenCode 能力声明为 `inject` + `mcp` + `gate`（写门禁由 OpenCode permissions 提供；`audit` 暂无）。修改后重启 OpenCode 或新建会话生效。
+写入前会备份原文件到 `$DSH_HOME/hunyi/state/backups/opencode/`。仅支持纯 JSON 配置自动改写（JSONC 不自动改，避免丢注释）；`--remove` 只移除本适配添加的 MCP（若原本就存在则保留）与受管 permissions。OpenCode 能力声明为 `inject` + `mcp` + `gate`（写门禁由 OpenCode permissions 提供；`audit` 暂无）。修改后重启 OpenCode 或新建会话生效。
 
 ### 思源智能体适配
 
@@ -112,6 +113,19 @@ OpenCode 适配只维护两部分：
 
 适配器工程经验已固化到 [docs/adapter-playbook.md](docs/adapter-playbook.md)。
 
+### 周回顾与升级提案
+
+```bash
+./bin/hunyi review --dry-run --days 7         # 预览最近 7 天审计摘要
+./bin/hunyi review --days 7                   # 写入 hunyi/log 的周回顾摘要
+./bin/hunyi review --days 7 --conclusion "本周结论..."  # 同时写入 hunyi/review
+./bin/hunyi upgrade --dry-run --days 30       # 预览证据驱动的升级提案
+./bin/hunyi upgrade --days 30                 # 只把提案写入 hunyi/review
+```
+
+- `review` 只读取本地 dsh 审计 JSONL（元数据）与 `hunyi/projects` 状态，不读取对话正文；周回顾结论仍可显式用 `--conclusion` 写入。
+- `upgrade` 只提案：每条提案带来源、发现、建议、差异预览、风险；确认后只写入 `hunyi/review` 的“升级提案”记录，不自动修改 `core` / `skills` / `principles` 或任何配置。
+
 ## 使用方式
 
 ### 命令行（hunyi CLI）
@@ -131,6 +145,10 @@ node bin/hunyi setup siyuan --dry-run        # 预览思源智能体适配
 node bin/hunyi setup siyuan                  # 安装/更新思源适配
 node bin/hunyi sync siyuan --dry-run         # 预览从思源识别 tools/projects
 node bin/hunyi sync siyuan                   # 同步识别结果到 MemPalace
+node bin/hunyi review --dry-run --days 7     # 预览周回顾摘要
+node bin/hunyi review --days 7               # 写入周回顾摘要
+node bin/hunyi upgrade --dry-run --days 30   # 预览升级提案
+node bin/hunyi upgrade --days 30             # 写入升级提案（只提案）
 node bin/hunyi doctor                        # 自检默认 hunyi profile
 node bin/hunyi doctor --profile desktop      # 自检桌面端 profile
 node bin/hunyi doctor --profile desktop --json

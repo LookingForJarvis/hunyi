@@ -423,18 +423,75 @@ export function planOpenCodeGateConfig(options = {}) {
   }
 
   const nextPermissions = [...base, ...rules]
-  const nextConfig = { ...config, permissions: nextPermissions }
+  let nextConfig = { ...config, permissions: nextPermissions }
   if (nextPermissions.length === 0 && remove && !hadPermissionsField) {
     delete nextConfig.permissions
   }
-  const changed = !rulesArrayEqual(existing, nextPermissions)
+  const permissionsChanged = !rulesArrayEqual(existing, nextPermissions)
     || (remove && nextPermissions.length === 0 && !hadPermissionsField && currentHasPermissionsField)
+
+  // OpenCode MCP 配置：纯 JSON 时可安全补齐/更新 mcp.servers.mempalace；不改其他字段。
+  const expectedMcpUrl = String(options.expectedMcpUrl || 'http://127.0.0.1:8765/mcp').replace(/\/+$/, '')
+  const existingMcp = config.mcp && typeof config.mcp === 'object' && !Array.isArray(config.mcp)
+    ? config.mcp
+    : null
+  const existingServers = existingMcp?.servers && typeof existingMcp.servers === 'object' && !Array.isArray(existingMcp.servers)
+    ? existingMcp.servers
+    : null
+  let mcpChanged = false
+  let addedMcpServer = false
+  let removedMcpServer = false
+  if (remove && state?.addedMcpServer && existingServers?.mempalace) {
+    const servers = { ...existingServers }
+    delete servers.mempalace
+    nextConfig = { ...nextConfig, mcp: { ...existingMcp, servers } }
+    mcpChanged = true
+    removedMcpServer = true
+  } else if (!remove) {
+    const existingEntry = existingServers?.mempalace
+    if (!existingEntry) {
+      nextConfig = {
+        ...nextConfig,
+        mcp: {
+          ...(existingMcp || {}),
+          servers: {
+            ...(existingServers || {}),
+            mempalace: { type: 'remote', url: expectedMcpUrl },
+          },
+        },
+      }
+      mcpChanged = true
+      addedMcpServer = true
+    } else {
+      const nextEntry = { ...existingEntry, type: 'remote', url: expectedMcpUrl }
+      if (existingEntry.url !== expectedMcpUrl || existingEntry.type !== 'remote') {
+        nextConfig = {
+          ...nextConfig,
+          mcp: {
+            ...existingMcp,
+            servers: {
+              ...existingServers,
+              mempalace: nextEntry,
+            },
+          },
+        }
+        mcpChanged = true
+      }
+    }
+  }
+
+  const changed = permissionsChanged || mcpChanged
   return {
     ok: true,
     file: configFile,
     config,
     nextConfig,
     changed,
+    permissionsChanged,
+    mcpChanged,
+    addedMcpServer,
+    removedMcpServer,
+    expectedMcpUrl,
     rules,
     readOnlyCount: rules.length > 0 ? rules.length - 1 : 0,
     hadPermissionsField,
@@ -730,12 +787,14 @@ export async function runSetupOpenCode(options = {}) {
     })
   }
 
+  const expectedMcpUrl = options.expectedMcpUrl || hubUrls(env, options.hubUrl).mcpUrl
   const gatePlan = planOpenCodeGateConfig({
     env,
     paths,
     dshHome,
     readOnlyTools,
     remove,
+    expectedMcpUrl,
     serverName: options.serverName || OPENCODE_SERVER_NAME,
   })
   if (!gatePlan.ok) throw new AdapterError(gatePlan.error)
@@ -744,7 +803,7 @@ export async function runSetupOpenCode(options = {}) {
   if (!changed) {
     stdout.write(`OpenCode 适配：${target}\n`)
     stdout.write(`OpenCode 配置：${gatePlan.file}\n`)
-    stdout.write('托管块与写门禁均已是最新，无需修改。\n')
+    stdout.write('托管块、MCP 与写门禁均已是最新，无需修改。\n')
     const inspected = inspectManagedBlock(existing)
     stdout.write(`目录中指针行数：${inspected.inner ? inspected.inner.split(/\r?\n/).length : 0}（要求 ≤5）\n`)
     if (!remove) {
@@ -769,19 +828,29 @@ export async function runSetupOpenCode(options = {}) {
   if (gatePlan.changed) {
     stdout.write(`\nOpenCode 配置：${gatePlan.file}\n`)
     if (remove) {
-      stdout.write('写门禁操作：移除 hunyi 管理的 permissions 规则（保留其他用户规则）。\n')
+      if (gatePlan.permissionsChanged) {
+        stdout.write('写门禁操作：移除 hunyi 管理的 permissions 规则（保留其他用户规则）。\n')
+      }
+      if (gatePlan.removedMcpServer) {
+        stdout.write('MemPalace MCP：移除由 hunyi 添加的 mcp.servers.mempalace。\n')
+      }
     } else {
-      stdout.write('写门禁操作：在 permissions 数组末尾写入受管规则（保留其他配置与已有规则）：\n')
-      stdout.write(`  - mempalace_* → ask（拦截所有 MemPalace MCP 工具）\n`)
-      stdout.write(`  - ${gatePlan.readOnlyCount} 个读取工具 → allow（来自 hub readOnlyHint）\n`)
-      stdout.write('  写入前备份原配置；不改动 mcp、模型、密钥等其他字段。\n')
+      if (gatePlan.mcpChanged) {
+        stdout.write(`MemPalace MCP：${gatePlan.addedMcpServer ? '新增' : '更新'} mcp.servers.mempalace → remote ${expectedMcpUrl}\n`)
+      }
+      if (gatePlan.permissionsChanged) {
+        stdout.write('写门禁操作：在 permissions 数组末尾写入受管规则（保留其他配置与已有规则）：\n')
+        stdout.write(`  - mempalace_* → ask（拦截所有 MemPalace MCP 工具）\n`)
+        stdout.write(`  - ${gatePlan.readOnlyCount} 个读取工具 → allow（来自 hub readOnlyHint）\n`)
+      }
+      stdout.write('  写入前备份原配置；不改动模型、密钥等其他字段。\n')
     }
   } else {
     stdout.write(`OpenCode 写门禁：已是最新（只读放行 ${gatePlan.readOnlyCount} 个）。\n`)
   }
 
-  const mcp = checkOpenCodeMcp(env, { paths, expectedMcpUrl: options.expectedMcpUrl })
-  if (!remove) {
+  const mcp = checkOpenCodeMcp(env, { paths, expectedMcpUrl })
+  if (!remove && !gatePlan.mcpChanged) {
     stdout.write(
       mcp.configured
         ? `MemPalace MCP 已配置：${mcp.url}\n`
@@ -831,6 +900,7 @@ export async function runSetupOpenCode(options = {}) {
     atomicWrite(target, blockPlan.content, mode)
   }
   if (gatePlan.changed) {
+    const previousState = readGateState(dshHome)
     const configMode = existsSync(gatePlan.file) ? statSync(gatePlan.file).mode : undefined
     backups.push(writeBackup(dshHome, gatePlan.file, gatePlan.raw, now))
     atomicWrite(gatePlan.file, `${JSON.stringify(gatePlan.nextConfig, null, 2)}\n`, configMode)
@@ -838,6 +908,9 @@ export async function runSetupOpenCode(options = {}) {
       configFile: gatePlan.file,
       serverName: options.serverName || OPENCODE_SERVER_NAME,
       managedRules: gatePlan.rules,
+      addedMcpServer: remove
+        ? false
+        : Boolean(gatePlan.addedMcpServer || previousState?.addedMcpServer),
       hadPermissionsField: gatePlan.hadPermissionsField,
       updatedAt: now.toISOString(),
     })
@@ -862,8 +935,17 @@ export async function runSetupOpenCode(options = {}) {
       readbackPermissions.some((rule) => ruleEquals(rule, managed)),
     )
     if (stillManaged) throw new AdapterError('移除后读回校验失败：仍有 hunyi 管理的 permissions 规则')
-  } else if (!rulesArrayEqual(readbackPermissions.slice(-gatePlan.rules.length), gatePlan.rules)) {
-    throw new AdapterError('写入后读回校验失败：opencode.json 写门禁规则不一致')
+    if (gatePlan.removedMcpServer && readbackConfig.mcp?.servers?.mempalace) {
+      throw new AdapterError('移除后读回校验失败：mcp.servers.mempalace 仍存在')
+    }
+  } else {
+    if (!rulesArrayEqual(readbackPermissions.slice(-gatePlan.rules.length), gatePlan.rules)) {
+      throw new AdapterError('写入后读回校验失败：opencode.json 写门禁规则不一致')
+    }
+    const readbackMcp = readbackConfig.mcp?.servers?.mempalace
+    if (!readbackMcp || readbackMcp.type !== 'remote' || readbackMcp.url.replace(/\/+$/, '') !== expectedMcpUrl.replace(/\/+$/, '')) {
+      throw new AdapterError('写入后读回校验失败：opencode.json MemPalace MCP 配置不一致')
+    }
   }
 
   const receipt = writeReceipt(
@@ -876,10 +958,13 @@ export async function runSetupOpenCode(options = {}) {
       configFile: gatePlan.file,
       backups,
       pointerLines: pointerText.split(/\r?\n/).length,
-      gateChanged: gatePlan.changed,
+      gateChanged: gatePlan.permissionsChanged,
+      mcpChanged: gatePlan.mcpChanged,
+      addedMcpServer: gatePlan.addedMcpServer,
+      removedMcpServer: gatePlan.removedMcpServer,
       gateRulesCount: remove ? 0 : gatePlan.rules.length,
       readOnlyAllowCount: remove ? 0 : gatePlan.readOnlyCount,
-      mcpConfigured: mcp.configured,
+      mcpConfigured: remove ? mcp.configured : true,
     },
     { now },
   )
@@ -892,7 +977,8 @@ export async function runSetupOpenCode(options = {}) {
     action: nextActionLabel(blockPlan, gatePlan, remove),
     changed: true,
     blockChanged: blockPlan.changed,
-    gateChanged: gatePlan.changed,
+    gateChanged: gatePlan.permissionsChanged || gatePlan.mcpChanged,
+    mcpChanged: gatePlan.mcpChanged,
     target,
     configFile: gatePlan.file,
     backups,
@@ -904,6 +990,9 @@ export async function runSetupOpenCode(options = {}) {
 function nextActionLabel(blockPlan, gatePlan, remove) {
   if (remove) return gatePlan.changed || blockPlan.changed ? 'remove' : 'unchanged'
   if (!blockPlan.changed && !gatePlan.changed) return 'unchanged'
-  if (blockPlan.changed && gatePlan.changed) return `${blockPlan.action}+gate`
-  return blockPlan.changed ? blockPlan.action : 'gate'
+  const parts = []
+  if (blockPlan.changed) parts.push(blockPlan.action)
+  if (gatePlan.mcpChanged) parts.push(gatePlan.removedMcpServer ? 'mcp-remove' : gatePlan.addedMcpServer ? 'mcp-add' : 'mcp-update')
+  if (gatePlan.permissionsChanged) parts.push('gate')
+  return parts.length > 0 ? parts.join('+') : 'unchanged'
 }
