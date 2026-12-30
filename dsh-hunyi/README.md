@@ -49,7 +49,7 @@ dsh plugin --profile desktop remove dsh-hunyi
 ### OpenCode 托管块与写门禁适配
 
 - 在 OpenCode `AGENTS.md` 中维护 `<!-- hunyi:begin -->` / `<!-- hunyi:end -->` 之间的 ≤5 行入口指针。
-- 在 `opencode.json` 的 `permissions` 末尾追加受管写门禁规则：`mempalace_* → ask`，并按 hub 的 `readOnlyHint` 为只读工具追加 `allow`（保留用户已有规则与其他配置字段）。
+- 在 `opencode.json` 中补齐/更新 `mcp.servers.mempalace`（remote，纯 JSON），并在 `permissions` 末尾追加受管写门禁规则：`mempalace_* → ask`，按 hub `readOnlyHint` 为只读工具追加 `allow`（保留用户已有规则与其他配置字段）。
 
 ```bash
 ./bin/hunyi setup opencode --dry-run   # 预览
@@ -85,6 +85,19 @@ dsh plugin --profile desktop remove dsh-hunyi
 - 固定来源：`/概念笔记(N)/工具/个人工具总管`（AttributeView 工具表）与 `/项目` 直接子文档
 - 只替换带 `来源：思源` 的受管条目，保留手工条目；跳过无正文目录容器
 - 预览 → 确认 → 备份 → 写入 → 读回；不改动思源笔记本身
+
+### 周回顾与升级提案
+
+```bash
+./bin/hunyi review --dry-run --days 7         # 本地审计摘要预览
+./bin/hunyi review --days 7                   # 写入 hunyi/log 摘要
+./bin/hunyi review --days 7 --conclusion "..." # 同时写入 hunyi/review 结论
+./bin/hunyi upgrade --dry-run --days 30       # 升级提案预览
+./bin/hunyi upgrade --days 30                 # 仅把提案写入 hunyi/review
+```
+
+- `review` 只读本地审计 JSONL 元数据与 `hunyi/projects` 状态，不读取对话正文。
+- `upgrade` 只提案，不自动修改 `core`/`skills`/`principles` 或任何配置。
 
 插件包自带的 `cordis.patch.yml` 会装配两行，因此标准安装命令本身就是完整安装过程：
 

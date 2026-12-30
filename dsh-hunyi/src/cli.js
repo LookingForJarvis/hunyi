@@ -5,6 +5,8 @@ import { readFileSync } from 'node:fs'
 import { AdapterError, runSetupOpenCode } from './adapters.js'
 import { runSetupSiyuan } from './siyuan.js'
 import { runSyncSiyuan, SyncError } from './siyuan-sync.js'
+import { ReviewError, runReview } from './review.js'
+import { runUpgrade } from './upgrade.js'
 import { DEFAULT_PROFILE } from './paths.js'
 import { formatDoctorReport, runDoctor } from './doctor.js'
 import { InitError, runInit } from './init.js'
@@ -28,6 +30,8 @@ const HELP_TEXT = `浑仪（hunyi）— 本地跨 agent 的规则与项目治理
   hunyi setup opencode [--yes] [--dry-run] [--remove]
   hunyi setup siyuan [--yes] [--dry-run] [--remove]
   hunyi sync siyuan [--only tools|projects] [--yes] [--dry-run] [--hub-url <url>]
+  hunyi review [--days <n>] [--conclusion <text>] [--yes] [--dry-run] [--hub-url <url>]
+  hunyi upgrade [--days <n>] [--yes] [--dry-run] [--hub-url <url>]
   hunyi doctor [--profile <name>] [--json] [--hub-url <url>] [--audit-dir <dir>]
 
 选项：
@@ -36,6 +40,8 @@ const HELP_TEXT = `浑仪（hunyi）— 本地跨 agent 的规则与项目治理
   --dry-run             只打印计划/预览，不做任何修改
   --remove              setup opencode / siyuan 时移除托管块与受管配置
   --only <kind>         sync siyuan 只识别 tools 或 projects
+  --days <n>            review / upgrade 统计最近 n 天（默认 review 7，upgrade 30）
+  --conclusion <text>   review 时同时写入 hunyi/review 的周回顾结论
   --json                doctor 输出结构化 JSON
   --hub-url <url>       指定 hub 基地址（默认 http://127.0.0.1:8765）
   --audit-dir <dir>     doctor 检查的审计目录（默认 $DSH_HOME/hunyi/logs）
@@ -78,6 +84,16 @@ sync siyuan（从思源固定目录/工具表识别并同步到 MemPalace）：
   只替换带「来源：思源」的受管条目，保留手工条目；预览 → 确认 → 备份 → 写入 →
   读回；不改动思源笔记本身。支持 --dry-run、--yes、--only tools|projects。
 
+review（周回顾摘要）：
+  读取本地 dsh 审计 JSONL（仅元数据）与 hunyi/projects 状态，汇总调用/门禁/
+  结果/高频工具/写入目标/项目状态，预览后写入 hunyi/log 的周回顾摘要条目。
+  可选 --conclusion "<结论>" 同时写入 hunyi/review；不读取对话正文。
+
+upgrade（自我进化提案，只提案）：
+  从本地审计与 hunyi/* 当前状态找出可验证的改进点，生成带来源、差异预览、
+  风险的提案，确认后只写入 hunyi/review 的升级提案记录；不自动修改
+  hunyi/core、skills、principles 或任何配置。
+
 doctor（只读自检）：
   检查 dsh CLI 与版本、profile 中的插件安装、MCP 配置组合、hub 健康、
   只读白名单版本、本地审计目录、OpenCode 托管块与 MCP 配置、适配器清单与能力声明。
@@ -99,6 +115,8 @@ function parseArgs(argv) {
     dryRun: false,
     remove: false,
     only: undefined,
+    days: undefined,
+    conclusion: undefined,
     extra: [],
     hubUrl: undefined,
     auditDir: undefined,
@@ -124,6 +142,16 @@ function parseArgs(argv) {
       const value = argv[i + 1]
       if (!value || value.startsWith('-')) throw new Error('--only 需要 tools 或 projects')
       opts.only = value
+      i += 1
+    } else if (arg === '--days') {
+      const value = argv[i + 1]
+      if (!value || value.startsWith('-')) throw new Error('--days 需要一个整数')
+      opts.days = Number(value)
+      i += 1
+    } else if (arg === '--conclusion') {
+      const value = argv[i + 1]
+      if (!value || value.startsWith('-')) throw new Error('--conclusion 需要一段结论文本')
+      opts.conclusion = value
       i += 1
     } else if (arg === '--profile' || arg === '-p') {
       const value = argv[i + 1]
@@ -195,6 +223,39 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
   }
 
   try {
+    if (opts.command === 'review') {
+      const result = await runReview({
+        env,
+        stdout,
+        ...(opts.days !== undefined ? { days: opts.days } : {}),
+        ...(opts.conclusion !== undefined ? { conclusion: opts.conclusion } : {}),
+        ...(opts.dryRun ? { dryRun: true } : {}),
+        ...(opts.yes ? { yes: true } : {}),
+        ...(opts.hubUrl ? { hubUrl: opts.hubUrl } : {}),
+        ...(io.confirm ? { confirm: io.confirm } : {}),
+        ...(io.input ? { input: io.input } : {}),
+        ...(io.output ? { output: io.output } : {}),
+        ...(io.reviewDeps ? { ...io.reviewDeps } : {}),
+      })
+      return result.code ?? (result.ok ? 0 : 1)
+    }
+
+    if (opts.command === 'upgrade') {
+      const result = await runUpgrade({
+        env,
+        stdout,
+        ...(opts.days !== undefined ? { days: opts.days } : {}),
+        ...(opts.dryRun ? { dryRun: true } : {}),
+        ...(opts.yes ? { yes: true } : {}),
+        ...(opts.hubUrl ? { hubUrl: opts.hubUrl } : {}),
+        ...(io.confirm ? { confirm: io.confirm } : {}),
+        ...(io.input ? { input: io.input } : {}),
+        ...(io.output ? { output: io.output } : {}),
+        ...(io.upgradeDeps ? { ...io.upgradeDeps } : {}),
+      })
+      return result.code ?? (result.ok ? 0 : 1)
+    }
+
     if (opts.command === 'sync') {
       const source = opts.extra[0] || 'siyuan'
       if (opts.extra.length > 1) {
@@ -301,13 +362,18 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
             ? 'hunyi setup'
             : opts.command === 'sync'
               ? 'hunyi sync siyuan'
-              : 'hunyi doctor'
+              : opts.command === 'review'
+                ? 'hunyi review'
+                : opts.command === 'upgrade'
+                  ? 'hunyi upgrade'
+                  : 'hunyi doctor'
     stderr.write(`${label} 执行失败：${error?.message || String(error)}\n`)
     if (
       error instanceof InstallError ||
       error instanceof InitError ||
       error instanceof AdapterError ||
-      error instanceof SyncError
+      error instanceof SyncError ||
+      error instanceof ReviewError
     ) {
       return 1
     }
