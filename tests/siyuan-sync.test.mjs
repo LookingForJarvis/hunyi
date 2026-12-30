@@ -71,7 +71,7 @@ function makeFixture(options = {}) {
   const docs = {
     'doc-tools': {
       id: 'doc-tools',
-      hpath: '/概念笔记(N)/工具/旧稿与归档/个人工具总管',
+      hpath: '/概念笔记(N)/归档/工具旧稿/个人工具总管',
       content: '个人工具总管',
       kramdown: '<div data-type="NodeAttributeView" data-av-id="av-tools"></div>\n',
     },
@@ -213,7 +213,7 @@ function makeFixture(options = {}) {
     }
     if (apiPath === '/api/query/sql') {
       const stmt = body.stmt
-      if (stmt.includes("hpath = '/概念笔记(N)/工具/旧稿与归档/个人工具总管'")) {
+      if (stmt.includes("hpath = '/概念笔记(N)/归档/工具旧稿/个人工具总管'")) {
         return ok([docs['doc-tools']])
       }
       if (stmt.includes('hpath LIKE')) {
@@ -412,8 +412,8 @@ test('同步字段合并保留人工维护的项目进度与已校准原则', ()
     fields: {
       名称: '工具A',
       类别: '命令行',
-      文档: '/概念笔记(N)/工具/旧稿与归档/个人工具总管',
-      来源: '思源 /概念笔记(N)/工具/旧稿与归档/个人工具总管',
+      文档: '/概念笔记(N)/归档/工具旧稿/个人工具总管',
+      来源: '思源 /概念笔记(N)/归档/工具旧稿/个人工具总管',
     },
   }
   const mergedTool = mergeToolFields(tool, {
@@ -423,7 +423,7 @@ test('同步字段合并保留人工维护的项目进度与已校准原则', ()
     个人偏好: '偏好用快捷键调用',
     升级: '每年检查一次版本',
   })
-  assert.equal(mergedTool.fields['文档'], '/概念笔记(N)/工具/旧稿与归档/个人工具总管')
+  assert.equal(mergedTool.fields['文档'], '/概念笔记(N)/归档/工具旧稿/个人工具总管')
   assert.equal(mergedTool.fields['工程位置'], '~/software/tool-a')
   assert.equal(mergedTool.fields['启动命令'], './start.sh')
   assert.equal(mergedTool.fields['个人偏好'], '偏好用快捷键调用')
@@ -453,7 +453,7 @@ test('readSiyuanTools 按固定路径解析 AttributeView 行', async () => {
   assert.equal(result.tools[0].fields['链接'], 'https://example.test/a')
   assert.equal(result.tools[0].fields['文档'], '/概念笔记(N)/工具/命令行/工具A')
   assert.equal(result.tools[1].fields['文档'], '/概念笔记(N)/工具/在线服务/工具B')
-  assert.equal(result.tools[0].fields['来源'], '思源 /概念笔记(N)/工具/旧稿与归档/个人工具总管')
+  assert.equal(result.tools[0].fields['来源'], '思源 /概念笔记(N)/归档/工具旧稿/个人工具总管')
   assert.equal(result.sources[0].avId, 'av-tools')
 })
 

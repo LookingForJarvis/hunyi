@@ -20,6 +20,7 @@ export class SiyuanToolsError extends Error {
 
 export const SIYUAN_TOOLS_ROOT = '/概念笔记(N)/工具'
 export const SIYUAN_TOOL_INDEX_HPATH = SIYUAN_TOOLS_ROOT
+export const SIYUAN_TOOLS_ARCHIVE_HPATH = '/概念笔记(N)/归档/工具旧稿'
 export const SIYUAN_TOOL_CATEGORIES = Object.freeze([
   '本地软件',
   '命令行',
@@ -118,7 +119,7 @@ export function renderToolsIndex(entries, docMap = new Map()) {
   const bodyLines = [
     '> 本页由浑仪工具管理从 MemPalace `hunyi/tools` 自动生成；固定目录为 `/概念笔记(N)/工具`，根文档即工具总览。',
     '> 更新工具请修改 `hunyi/tools` 后运行 `hunyi sync siyuan --only tools` 回写；请勿直接手改本页的结构化内容。',
-    '> 分类目录只收录镜像工具；历史旧表与未纳入工具管理的旧笔记见 `旧稿与归档`。',
+    '> 分类目录只收录镜像工具；历史旧表与未纳入工具管理的旧笔记见归档目录 `/概念笔记(N)/归档/工具旧稿`。',
     '',
     `共 ${entries.length} 个工具，按分类列出：`,
     '',

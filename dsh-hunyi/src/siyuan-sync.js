@@ -32,7 +32,7 @@ export class SyncError extends Error {
 }
 
 export const SIYUAN_SYNC_SOURCES = Object.freeze({
-  toolRegistryPaths: ['/概念笔记(N)/工具/旧稿与归档/个人工具总管'],
+  toolRegistryPaths: ['/概念笔记(N)/归档/工具旧稿/个人工具总管'],
   projectDirs: ['/项目'],
   principlePaths: [
     '/主题知识(K)/我的/个人素养与思维方法培养/格言',
