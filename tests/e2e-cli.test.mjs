@@ -89,7 +89,7 @@ function createMockServer({ workspace }) {
     },
     'doc-tools': {
       id: 'doc-tools',
-      hpath: '/概念笔记(N)/工具/旧稿与归档/个人工具总管',
+      hpath: '/概念笔记(N)/归档/工具旧稿/个人工具总管',
       content: '个人工具总管',
       kramdown: '<div data-type="NodeAttributeView" data-av-id="av-e2e"></div>\n',
     },
@@ -206,7 +206,7 @@ function createMockServer({ workspace }) {
       }
       if (url.pathname === '/api/query/sql') {
         const stmt = body.stmt || ''
-        if (stmt.includes("hpath = '/概念笔记(N)/工具/旧稿与归档/个人工具总管'")) {
+        if (stmt.includes("hpath = '/概念笔记(N)/归档/工具旧稿/个人工具总管'")) {
           return json({ code: 0, msg: '', data: [docs['doc-tools']] })
         }
         if (stmt.includes('hpath LIKE')) {
