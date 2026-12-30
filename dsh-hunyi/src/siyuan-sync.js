@@ -5,6 +5,7 @@
  * - 写入 hunyi/tools 与 hunyi/projects 时只替换带 `来源：思源` 的受管条目，保留手工条目；
  * - 预览 → 确认 → 备份 → 写入 → 读回 → 回执；不修改思源笔记本身。
  */
+import { createHash } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { confirmAction } from './confirm.js'
@@ -24,10 +25,24 @@ export class SyncError extends Error {
 export const SIYUAN_SYNC_SOURCES = Object.freeze({
   toolRegistryPaths: ['/概念笔记(N)/工具/个人工具总管'],
   projectDirs: ['/项目'],
+  principlePaths: [
+    '/主题知识(K)/我的/个人素养与思维方法培养/格言',
+    '/主题知识(K)/我的/个人素养与思维方法培养/为人处事的准则',
+    '/主题知识(K)/我的/个人素养与思维方法培养',
+    '/主题知识(K)/我的/个人素养与思维方法培养/笔记目录结构设计',
+  ],
 })
 
 const TOOL_FIELDS = ['名称', '类别', '用途', '调用方式', '状态', '替代品', '链接', '初始化', '自检', '恢复', '备注']
 const PROJECT_FIELDS = ['名称', '状态', '立项理由', '下一步', '卡点', '最近更新']
+const PRINCIPLE_FIELDS = ['原文', '出处', '可操作表述', '偏离信号', '适用复查点']
+
+const PRINCIPLE_REVIEW_POINTS = {
+  '/主题知识(K)/我的/个人素养与思维方法培养/格言': '新建项目 / 项目更新 / 周回顾',
+  '/主题知识(K)/我的/个人素养与思维方法培养/为人处事的准则': '新建项目 / 项目更新',
+  '/主题知识(K)/我的/个人素养与思维方法培养': '周回顾 / 给建议',
+  '/主题知识(K)/我的/个人素养与思维方法培养/笔记目录结构设计': '项目更新 / 周回顾',
+}
 
 function sqlLiteral(value) {
   return `'${String(value).replace(/'/g, "''")}'`
@@ -225,6 +240,149 @@ export async function readSiyuanProjects(client, options = {}) {
   }
 }
 
+function principleTitle(text) {
+  const bold = /^\*\*(.+?)\*\*/.exec(text)
+  if (bold) return singleLine(bold[1]).slice(0, 30)
+  const plain = stripMarkdown(text)
+  const clause = plain.split(/[。；;\n]/)[0]
+  return clause.slice(0, 28) || plain.slice(0, 28)
+}
+
+function addPrincipleCandidate(list, seen, rawText, context) {
+  const text = singleLine(rawText)
+    .replace(/^>\s*/, '')
+    .replace(/^——.*$/, '')
+    .trim()
+  if (!text || text.length < 12 || text.length > 500) return
+  if (/^(?:整理(?:自|一些)|基于\s*L先生|来源|参考|title:|date:|lastmod:|《|目录与知识流的现行入口见)/i.test(text)) return
+  if (/^\[?\d+\]?\s*https?:/i.test(text) || /^https?:\/\//i.test(text)) return
+  if (/^---/.test(text) || /^\|/.test(text)) return
+  if (/[：:]$/.test(text)) return
+  if (/#[^#\s]{1,20}#/.test(text) && text.length < 80) return
+  if (context.section && /^(来源|参考|参考文章|目录|整体框架)$/i.test(context.section)) return
+  const dedupeKey = `${context.hpath}\n${text}`
+  if (seen.has(dedupeKey)) return
+  seen.add(dedupeKey)
+  const id = `P-${createHash('sha1').update(dedupeKey).digest('hex').slice(0, 8)}`
+  const reviewPoints = PRINCIPLE_REVIEW_POINTS[context.hpath] || '新建项目 / 项目更新 / 周回顾'
+  const provenance = context.section ? `${context.hpath} · ${context.section}` : context.hpath
+  const fields = {
+    原文: text,
+    出处: `思源 ${provenance}`,
+    可操作表述: text,
+    偏离信号: `待人工校准：在「${reviewPoints}」复查点出现与该原则相反或未执行的做法`,
+    适用复查点: reviewPoints,
+    来源: `思源 ${context.hpath}`,
+  }
+  list.push({ id, name: `${id} · ${principleTitle(text)}`, fields, sourcePath: context.hpath, section: context.section })
+}
+
+/**
+ * 从固定原则笔记中提取候选原则条目（去重、去元数据/代码块/来源列表）。
+ * 输出包含原文/出处/可操作表述/偏离信号/复查点；偏离信号标记待人工校准。
+ */
+export function extractPrincipleCandidates(kramdown, hpath, seen = new Set()) {
+  const list = []
+  const lines = String(kramdown || '')
+    .replace(/\{: id="[^"]*"[^}]*\}/g, '')
+    .split(/\r?\n/)
+  let inFrontmatter = false
+  let frontmatterSeen = false
+  let inCode = false
+  let section = ''
+  let paragraph = []
+  const flush = () => {
+    if (paragraph.length === 0) return
+    addPrincipleCandidate(list, seen, paragraph.join(' '), { hpath, section })
+    paragraph = []
+  }
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i]
+    const line = rawLine.trim()
+    if (i === 0 && line === '---') {
+      inFrontmatter = true
+      frontmatterSeen = true
+      continue
+    }
+    if (inFrontmatter) {
+      if (line === '---') inFrontmatter = false
+      continue
+    }
+    if (/^```/.test(line)) {
+      inCode = !inCode
+      flush()
+      continue
+    }
+    if (inCode) continue
+    const heading = /^(#{1,6})\s+(.+?)\s*$/.exec(line)
+    if (heading) {
+      flush()
+      const title = stripMarkdown(heading[2])
+      // 一级标题通常是文档标题；二级及以下作为出处上下文
+      if (heading[1].length >= 2) section = title
+      continue
+    }
+    if (!line) {
+      flush()
+      continue
+    }
+    if (/^---/.test(line) || /^\|/.test(line)) {
+      flush()
+      continue
+    }
+    if (/^\s*[-*]\s+\[[ xX]\]\s+/.test(rawLine)) {
+      flush()
+      continue
+    }
+    const listItem = /^(?:[-*]|\d+\.)\s+(.+)$/.exec(line)
+    if (listItem) {
+      flush()
+      addPrincipleCandidate(list, seen, listItem[1], { hpath, section })
+      continue
+    }
+    const quote = /^>\s?(.*)$/.exec(line)
+    if (quote) {
+      flush()
+      addPrincipleCandidate(list, seen, quote[1], { hpath, section })
+      continue
+    }
+    if (/^——/.test(line)) {
+      flush()
+      continue
+    }
+    paragraph.push(line)
+  }
+  flush()
+  return list
+}
+
+export async function readSiyuanPrinciples(client, options = {}) {
+  const sourcePaths = options.principlePaths || SIYUAN_SYNC_SOURCES.principlePaths
+  const principles = []
+  const seen = new Set()
+  const sources = []
+  const missing = []
+  for (const hpath of sourcePaths) {
+    const rows = await client.post('/api/query/sql', {
+      stmt: `SELECT id, hpath, content FROM blocks WHERE type='d' AND hpath = ${sqlLiteral(hpath)} LIMIT 1`,
+    })
+    const doc = Array.isArray(rows) ? rows[0] : null
+    if (!doc) {
+      if (options.allowMissingSource === false) {
+        throw new SyncError(`思源原则笔记不存在：${hpath}（可检查 hunyi 的固定原则来源路径）`)
+      }
+      missing.push(hpath)
+      sources.push({ hpath, count: 0, missing: true })
+      continue
+    }
+    const kramdownData = await client.post('/api/block/getBlockKramdown', { id: doc.id })
+    const candidates = extractPrincipleCandidates(kramdownData?.kramdown || '', doc.hpath, seen)
+    principles.push(...candidates)
+    sources.push({ hpath: doc.hpath, count: candidates.length })
+  }
+  return { principles, sources, missing }
+}
+
 function renderEntry(name, fields, order) {
   const lines = [`### ${singleLine(name)}`]
   for (const field of order) {
@@ -284,6 +442,18 @@ export function planSectionMerge(content, options) {
   }
   for (const name of managedOld.keys()) {
     if (!managedNew.has(name)) removed.push(name)
+  }
+
+  if (entries.length === 0 && manual.length === 0 && managedOld.size === 0 && String(content).includes(placeholder)) {
+    return {
+      content: String(content),
+      changed: false,
+      manualCount: 0,
+      added: [],
+      updated: [],
+      removed: [],
+      unchanged: [],
+    }
   }
 
   const sections = []
@@ -347,17 +517,22 @@ export async function runSyncSiyuan(options = {}) {
   const yes = Boolean(options.yes)
   const only = options.only || 'all'
   const now = options.now || new Date()
-  if (!['all', 'tools', 'projects'].includes(only)) throw new SyncError(`无效的 --only：${only}（可选 tools / projects）`)
+  if (!['all', 'tools', 'projects', 'principles'].includes(only)) {
+    throw new SyncError(`无效的 --only：${only}（可选 tools / projects / principles）`)
+  }
 
   const kernel = await findSiyuanKernel({ env, paths, fetchImpl })
   const siyuan = kernel.client
 
-  const toolResult = only === 'projects'
+  const toolResult = only === 'projects' || only === 'principles'
     ? null
     : await readSiyuanTools(siyuan, { ...(options.toolSources || {}) })
-  const projectResult = only === 'tools'
+  const projectResult = only === 'tools' || only === 'principles'
     ? null
     : await readSiyuanProjects(siyuan, { ...(options.projectSources || {}) })
+  const principleResult = only === 'tools' || only === 'projects'
+    ? null
+    : await readSiyuanPrinciples(siyuan, { ...(options.principleSources || {}) })
 
   const hub = hubUrls(env, options.hubUrl)
   const health = await checkHubHealth({ healthUrl: hub.healthUrl, timeoutMs: 2000, fetchImpl })
@@ -409,11 +584,36 @@ export async function runSyncSiyuan(options = {}) {
       skipped: projectResult.skipped || [],
     })
   }
+  if (principleResult) {
+    const drawerId = await findHunyiDrawer(mcp, 'hunyi/principles')
+    const current = await readDrawerContent(mcp, drawerId)
+    const merge = planSectionMerge(current, {
+      heading: '条目',
+      placeholder: '（暂无经确认的原则条目）',
+      entries: principleResult.principles,
+      fieldOrder: PRINCIPLE_FIELDS,
+    })
+    plans.push({
+      key: 'hunyi/principles',
+      label: '原则',
+      drawerId,
+      current,
+      next: merge,
+      sources: principleResult.sources,
+      recognizedCount: principleResult.principles.length,
+      missingSources: principleResult.missing || [],
+    })
+  }
 
   stdout.write('思源笔记 → 浑仪同步（只读识别 → 预览 → 确认 → 写入 MemPalace）\n')
   for (const plan of plans) {
     for (const source of plan.sources) {
-      stdout.write(`来源：${source.hpath} → 识别 ${plan.recognizedCount} 个${plan.label}\n`)
+      if (source.missing) {
+        stdout.write(`来源：${source.hpath} → 缺失（跳过，不阻断其他来源）\n`)
+      } else {
+        const count = Number.isFinite(source.count) ? source.count : plan.recognizedCount
+        stdout.write(`来源：${source.hpath} → 识别 ${count} 个${plan.label}\n`)
+      }
     }
     if (plan.skipped?.length) {
       stdout.write(`跳过 ${plan.skipped.length} 个无正文目录容器：${plan.skipped.map((item) => item.name).join('、')}\n`)
@@ -490,6 +690,7 @@ export async function runSyncSiyuan(options = {}) {
       sources: {
         ...(toolResult ? { toolSources: toolResult.sources } : {}),
         ...(projectResult ? { projectSources: projectResult.sources } : {}),
+        ...(principleResult ? { principleSources: principleResult.sources } : {}),
       },
       written,
       backups,

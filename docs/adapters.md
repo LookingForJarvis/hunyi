@@ -67,13 +67,14 @@ OpenCode 等入口只改带标记的托管块，不覆盖用户已有内容；�
 - **安全**：预览 → 确认 → 备份（`conf.json` 与 `AGENTS.md`）→ API/文件写入 → 读回；受管服务 ID 与 override keys 存在 `$DSH_HOME/hunyi/state/siyuan-adapter.json`，`--remove` 只清理自己管理的部分。
 - **能力声明**：`inject` + `mcp` + `gate`；`audit` 暂无。
 
-### 从思源同步 tools / projects（只读识别）
+### 从思源同步 tools / projects / principles（只读识别）
 
 `hunyi sync siyuan` 从固定来源只读识别，再同步到 MemPalace：
 
 - **tools**：读取 `/概念笔记(N)/工具/个人工具总管` 的 AttributeView（按 AV 字段转为 `hunyi/tools` 条目）。
 - **projects**：读取 `/项目` 的直接子文档（跳过无正文的目录容器，提取名称、状态、摘要、下一步、卡点、最近更新）。
-- **写入安全**：只替换带 `来源：思源` 的受管条目，手工条目保留；预览 → 一次性确认 → 备份 → 写入 → 读回；不改动思源笔记本身。支持 `--dry-run`、`--yes`、`--only tools|projects`。
+- **principles**：读取固定原则笔记 `格言`、`为人处事的准则`、`个人素养与思维方法培养`、`笔记目录结构设计`；提取原文/出处/可操作表述/偏离信号/复查点，自动偏离信号标“待人工校准”。
+- **写入安全**：只替换带 `来源：思源` 的受管条目，手工条目保留；预览 → 一次性确认 → 备份 → 写入 → 读回；不改动思源笔记本身。支持 `--dry-run`、`--yes`、`--only tools|projects|principles`；缺失的固定原则来源跳过并在预览中报告。
 
 思源笔记本身仍是素材与人类阅读界面，不是运行时 SSOT；浑仪规则不复制进笔记，运行时以 MemPalace `hunyi/*` 为准。
 

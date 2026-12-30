@@ -1,4 +1,4 @@
-# 浑仪 · 核心定义（hunyi/core）v1.1
+# 浑仪 · 核心定义（hunyi/core）v1.2 · 2026-12-31
 
 > 单一事实来源（SSOT）。浑仪的规则、原则与运行状态只在这里写、只在这里改。
 > 各 agent 侧只留不超过 5 行的薄钩子指向本条；不在入口复制规则正文。外部笔记与仓库 docs/ 中的设计说明是讨论材料，冲突时以本条目及 `hunyi/*` 对应条目为准。
@@ -20,14 +20,14 @@
 
 ## 2. 架构：共享内核 + 薄适配器 + 统一管理
 - **共享内核（MemPalace）**：`hunyi/*` 规则、共享 skill 定义、原则、工具、项目、日志、回顾；唯一事实源。使用本机 HTTP hub `http://127.0.0.1:8765/mcp`，不启动第二个 stdio 写者。
-- **dsh 插件（主载体与总装配器）**：`dsh-hunyi` 负责注入入口指针、连接 MCP、写门禁、本地审计，并提供 `install / init / doctor / help`；放指针与强制力，不放规则正文。
+- **dsh 插件（主载体与总装配器）**：`dsh-hunyi` 负责注入入口指针、连接 MCP、写门禁、本地审计，并提供 `install / init / sync / review / upgrade / setup / doctor / help`；放指针与强制力，不放规则正文。
 - **薄适配器**：每个 agent 只做接入，能力声明为 `inject` / `mcp` / `gate` / `audit`：
-  - dsh：四项全有（强）；
-  - OpenCode：`inject` + `mcp`，`gate` 待实测，`audit` 暂无（中）；
-  - 思源侧边 agent：先按弱能力/只读素材处理，能否接 MCP 待核实；不自动改 `data/ai/AGENTS.md` 或笔记；
+  - dsh：四项全有（强，`inject + mcp + gate + audit`）；
+  - OpenCode：`inject` + `mcp` + `gate`（写门禁由 OpenCode `permissions` 提供，`audit` 暂无）；
+  - 思源智能体：`inject` + `mcp` + `gate`（写门禁由 `ai.agent.approvalPolicy` 提供，`audit` 暂无）；
   - 其他 MCP 客户端：运行时直接连 hub，不依赖 dsh 常驻，按实际声明能力。
-- **MCP 只是共享服务层**，不负责强制注入或写门禁；强制力在适配器（当前只有 dsh 插件能提供完整门禁与审计）。
-- **管理层**：`bin/hunyi` 并入插件仓库，维护本地适配器清单，统一自检、差异检查、修复草案与回滚记录；修改配置文件仅改带标记的托管块并需确认。
+- **MCP 只是共享服务层**，不负责强制注入或写门禁；强制力在各适配器宿主原语（dsh 插件/OpenCode permissions/思源 approvalPolicy），不能强制的 agent 如实声明。
+- **管理层**：`bin/hunyi` 并入插件仓库，维护本地适配器清单，统一自检、差异检查、修复草案与回滚记录；修改配置文件仅改带标记的托管块、受管 permissions/approvalPolicy 或思源内核 API 配置，并需确认。
 
 ## 3. 写入授权与审计
 - **L0 只读**：查询、检索、列目录、读抽屉、读知识图谱，自由。
@@ -35,8 +35,8 @@
 - **L2 语义写入**：新建/更新项目、状态流转、工具登记、回顾结论、修改 `core` / `skills` / `principles` 等，必须预览 + 用户确认；同类写入尽量合并为一次确认；提交后读回。
 - **L3 破坏性写入**：删除、覆盖、归档、批量替换、改写已有原则，逐次明确确认；结果不明不自动重试，先读回。
 - dsh 写门禁监听 `tools/pre-execute`：只读白名单从 hub 工具清单生成；任何非只读 `mcp__mempalace__*` 返回 `ask`；未识别工具默认 `ask`；无审批服务按 `deny`。门禁覆盖整个 MemPalace，不只 `hunyi/*`。
-- 不自动修改 `AGENTS.md`、外部笔记内容或 MemPalace 语义数据；`install / init / doctor apply` 也需确认并保留回滚清单。
-- 周回顾从本地 JSONL 提炼摘要，生成 `hunyi/log` 候选，经确认后批量写入 MemPalace；原始 JSONL 留在本机供回溯。
+- 不自动修改 `AGENTS.md`、外部笔记内容或 MemPalace 语义数据；`install / init / setup / sync / doctor apply` 也需预览、确认并保留回滚清单。
+- 周回顾从本地 JSONL 提炼摘要（`hunyi review`），经确认后写入 `hunyi/log` 候选；原始 JSONL 留在本机供回溯；结论可用 `--conclusion` 写入 `hunyi/review`。
 
 ## 4. 触发、复查点与偏离提醒
 - v0.1 使用显式口令：**新建项目、更新项目、周回顾、给建议、浑仪帮助**；不急着做隐式唤醒或斜杠命令。
@@ -51,22 +51,23 @@
 | --- | --- | --- |
 | `personal-toolbox` | 静态能力面：我有哪些工具、怎么调、什么状态；本地软件、CLI、MCP、Skill、笔记插件、在线服务、模型/API 统一并列 | 运行时 SSOT 为 `hunyi/tools`；外部笔记中的工具表是素材与人类视图，v0.1 不自动回写 |
 | `project-agenda` | 动态项目与待办流：项目、任务、卡点、下一步、回顾；旧稿 `todo-palace` 作为历史别名，名称统一为 `project-agenda` | 只管项目/事，不维护工具表；需要选工具时引用 `personal-toolbox` |
-| 回顾/建议/帮助 | 周回顾、限定范围给建议、man 风格示例 | 默认只读，写入需确认 |
-| `hunyi-upgrade` | 高阶自我进化：从日志、回顾、素材与公开技术资料提炼改进提案 | 只提案；确认后才写 MemPalace；不自动改规则/笔记/配置 |
+| 回顾/建议/帮助 | 周回顾、限定范围给建议、man 风格示例 | 默认只读，写入需确认；`hunyi review` 只汇总本地审计元数据 |
+| `hunyi-upgrade` | 高阶自我进化：从日志、回顾、素材与公开技术资料提炼改进提案（`hunyi upgrade`） | 只提案；确认后只写入 `hunyi/review`；不自动改 core/skills/principles/笔记/配置 |
 
 - 共享 skill 定义存放在 `hunyi/skills/<name>`，由各 agent 按需加载；插件与入口只留指针。
 - 工具表字段：名称、类别、用途、调用方式、状态、替代品、链接、初始化、自检、恢复、备注；工具状态流转（在用/闲置/已弃用/待评估）用属性表达，不删行，保证可回溯。
-- 原则素材来自外部笔记中的原则、方法论与目录设计；初版原则条目在内容整理阶段逐条确认。
+- 思源只读同步（`hunyi sync siyuan`）：tools 读取 `/概念笔记(N)/工具/个人工具总管` 的属性视图；projects 读取 `/项目` 直接子文档；principles 读取固定原则笔记（`格言`、`为人处事的准则`、`个人素养与思维方法培养`、`笔记目录结构设计`），提取原文/出处/可操作表述/偏离信号/复查点。只替换带 `来源：思源` 的受管条目，保留手工条目，不改动思源笔记。
+- 原则条目可回溯到思源原文；自动提取的偏离信号如未校准会标“待人工校准”，需逐条确认后再作为硬性偏离提醒依据。
 - 更高层的编排/人格 agent 是未来平级客户端，不是浑仪上层；当前先只做浑仪。
 
 ## 6. 数据索引（渐进展开：先读本节，需要再取对应条目）
 - `hunyi/core`（本条目）：定位、总纲、架构、触发、能力、索引
 - `hunyi/skills/<name>`：共享 skill 定义（触发、读取范围、流程、写入边界、输出形态）
-- `hunyi/principles`：原则条目，带原文出处与偏离信号；初版条目待逐条确认
-- `hunyi/tools`：工具注册表（AI 工具与本地工具并列）
-- `hunyi/projects`：项目与待办状态（进行中 / 完成 / 归档）
-- `hunyi/log`：经确认的运行日志摘要
-- `hunyi/review`：周回顾记录与立项建议结论
+- `hunyi/principles`：原则条目，带原文出处、可操作表述、偏离信号与复查点；可由 `hunyi sync siyuan --only principles` 从固定笔记提取草稿，自动偏离信号标“待人工校准”
+- `hunyi/tools`：工具注册表（AI 工具与本地工具并列；可从思源《个人工具总管》AV 同步）
+- `hunyi/projects`：项目与待办状态（进行中 / 完成 / 归档；可从 `/项目` 直接子文档同步）
+- `hunyi/log`：经确认的运行日志摘要（`hunyi review` 生成候选并写入）
+- `hunyi/review`：周回顾记录、立项建议结论与 `hunyi upgrade` 的升级提案
 
 存储约定：v0.1 全部在 `wing_hunyi`，只使用现有 room（`core` 放核心条目，其余放 `technical`），不新建 room。逻辑 key 映射到抽屉；旧 `source_file=core` 映射为 `hunyi/core`，`doctor` 校验缺失、重复与别名冲突。种子数据只用于首次初始化，之后以 MemPalace 为 SSOT。
 
@@ -78,3 +79,4 @@
 ## 8. 变更记录
 - v1.0 · 首版：由设计哲学整理而成。
 - v1.1 · 统一设计语言：确定 dsh 插件为主载体与总装配器；以共享内核 + 薄适配器 + 管理层替代单一钩子描述；明确写入分级与 dsh 写门禁；将“钩子强制写日志”改为“插件自动审计 + 周回顾确认入 MemPalace”；补充共享 skill 定义层、能力声明、外部笔记只读素材边界、AI 工具并列与自我进化确认边界；统一 Skill 名为 `personal-toolbox` 与 `project-agenda`。
+- v1.2 · 2026-12-31：同步实现进展——OpenCode 增加 permissions 写门禁（inject + mcp + gate）；思源智能体接入托管块、ai.mcp.servers 与 approvalPolicy（inject + mcp + gate）；新增思源只读同步（tools/projects/principles，固定来源与受管条目）；新增 `hunyi review`（审计摘要入 log，可写 review 结论）与 `hunyi upgrade`（只提案写入 review，不自动改规则）；明确固定原则来源与待校准偏离信号。
