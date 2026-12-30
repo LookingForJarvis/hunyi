@@ -188,6 +188,12 @@ function deriveStatus(title, kramdown, hpath) {
   return '进行中'
 }
 
+function laterDate(a, b) {
+  if (!a) return b || ''
+  if (!b) return a
+  return a >= b ? a : b
+}
+
 /**
  * 读取项目目录（默认 /项目）的直接子文档，跳过没有正文内容的容器文档。
  */
@@ -219,19 +225,25 @@ export async function readSiyuanProjects(client, options = {}) {
       skipped.push({ name: title, hpath: doc.hpath, reason: '无正文内容（可能是目录容器）' })
       continue
     }
-    const nextStep = findDeclaredField(kramdown, ['下一步']) || '待补充'
-    const blocker = findDeclaredField(kramdown, ['卡点', '阻塞', 'blocker']) || '无'
+    const declaredNext = findDeclaredField(kramdown, ['下一步'])
+    const declaredBlocker = findDeclaredField(kramdown, ['卡点', '阻塞', 'blocker'])
     const updated = formatUpdated(doc.updated)
     const fields = {
       名称: title,
       状态: deriveStatus(title, kramdown, doc.hpath),
       立项理由: summary,
-      下一步: nextStep,
-      卡点: blocker,
+      下一步: declaredNext || '待补充',
+      卡点: declaredBlocker || '无',
       ...(updated ? { 最近更新: updated } : {}),
       来源: `思源 ${doc.hpath}`,
     }
-    projects.push({ name: title, fields, sourcePath: doc.hpath, docId: doc.id })
+    projects.push({
+      name: title,
+      fields,
+      declared: { 下一步: Boolean(declaredNext), 卡点: Boolean(declaredBlocker) },
+      sourcePath: doc.hpath,
+      docId: doc.id,
+    })
   }
   return {
     projects,
@@ -417,9 +429,60 @@ function parseSectionEntries(bodyLines) {
   const entries = groups.map((group) => {
     const text = group.lines.join('\n').replace(/\n+$/, '')
     const managed = /^-\s*来源：思源\s/m.test(text)
-    return { name: group.name, text, managed }
+    const fields = {}
+    for (const line of group.lines) {
+      const match = /^-\s*([^：:]+?)[：:]\s*(.*)$/.exec(line.trim())
+      if (match) fields[match[1].trim()] = match[2].trim()
+    }
+    return { name: group.name, text, managed, fields }
   })
   return entries
+}
+
+function readExistingManagedFields(content, heading) {
+  try {
+    const { lines, start, end } = findSection(content, heading)
+    const entries = parseSectionEntries(lines.slice(start + 1, end))
+    return new Map(entries.filter((entry) => entry.managed).map((entry) => [entry.name, entry.fields]))
+  } catch {
+    return new Map()
+  }
+}
+
+/**
+ * 项目同步字段合并：保留 Hunyi 侧已人工维护的状态/下一步/卡点/较新的更新时间；
+ * SiYuan 文档显式写出的下一步/卡点优先更新。
+ */
+export function mergeProjectFields(project, existingFields) {
+  if (!existingFields) return project
+  const fields = { ...project.fields }
+  if (existingFields['状态'] && existingFields['状态'] !== '未知') fields['状态'] = existingFields['状态']
+  if (!project.declared?.['下一步'] && existingFields['下一步'] && existingFields['下一步'] !== '待补充') {
+    fields['下一步'] = existingFields['下一步']
+  }
+  if (!project.declared?.['卡点'] && existingFields['卡点'] && existingFields['卡点'] !== '无') {
+    fields['卡点'] = existingFields['卡点']
+  }
+  if (existingFields['最近更新']) {
+    const latest = laterDate(existingFields['最近更新'], fields['最近更新'])
+    if (latest) fields['最近更新'] = latest
+  }
+  return { ...project, fields }
+}
+
+/**
+ * 原则同步字段合并：保留已人工校准的可操作表述/偏离信号/复查点。
+ */
+export function mergePrincipleFields(principle, existingFields) {
+  if (!existingFields) return principle
+  const fields = { ...principle.fields }
+  const action = existingFields['可操作表述']
+  if (action && action !== fields['原文']) fields['可操作表述'] = action
+  const signal = existingFields['偏离信号']
+  if (signal && !signal.startsWith('待人工校准')) fields['偏离信号'] = signal
+  const points = existingFields['适用复查点']
+  if (points) fields['适用复查点'] = points
+  return { ...principle, fields }
 }
 
 export function planSectionMerge(content, options) {
@@ -567,10 +630,14 @@ export async function runSyncSiyuan(options = {}) {
   if (projectResult) {
     const drawerId = await findHunyiDrawer(mcp, 'hunyi/projects')
     const current = await readDrawerContent(mcp, drawerId)
+    const existingFields = readExistingManagedFields(current, '项目')
+    const entries = projectResult.projects.map((project) =>
+      mergeProjectFields(project, existingFields.get(project.name)),
+    )
     const merge = planSectionMerge(current, {
       heading: '项目',
       placeholder: '（暂无项目）',
-      entries: projectResult.projects,
+      entries,
       fieldOrder: PROJECT_FIELDS,
     })
     plans.push({
@@ -587,10 +654,14 @@ export async function runSyncSiyuan(options = {}) {
   if (principleResult) {
     const drawerId = await findHunyiDrawer(mcp, 'hunyi/principles')
     const current = await readDrawerContent(mcp, drawerId)
+    const existingFields = readExistingManagedFields(current, '条目')
+    const entries = principleResult.principles.map((principle) =>
+      mergePrincipleFields(principle, existingFields.get(principle.name)),
+    )
     const merge = planSectionMerge(current, {
       heading: '条目',
       placeholder: '（暂无经确认的原则条目）',
-      entries: principleResult.principles,
+      entries,
       fieldOrder: PRINCIPLE_FIELDS,
     })
     plans.push({
