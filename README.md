@@ -2,7 +2,7 @@
 
 浑仪是运行在本地多个 agent 之间的**规则与项目治理层**：以 **MemPalace 为唯一事实源（SSOT）**，以 **dsh 插件为主载体与总装配器**，其他 agent 通过薄适配器接入。
 
-> 当前状态：v0.1 开发中。第一批已实现 `dsh-hunyi` 插件运行时（入口指针、MCP 装配、写门禁、本地审计）与 `hunyi help` / `hunyi doctor`；`setup` / `init` 待下一批实现。
+> 当前状态：v0.1 开发中。已实现 `dsh-hunyi` 插件运行时（入口指针、MCP 装配、写门禁、本地审计）、`hunyi install`（从零一条命令安装）、`hunyi init`（只补缺失种子）、`hunyi doctor` / `help`；OpenCode 托管块适配待下一批实现。
 
 ## 快速开始
 
@@ -12,21 +12,55 @@
 npm test                 # 单元测试（Node 内置 test runner，零依赖）
 ```
 
-### 安装 dsh 插件（标准命令）
+### 从零一条命令安装（推荐）
 
-`dsh-hunyi` 是标准 dsh 组合包，安装只需要 dsh 自带命令，不需要额外配置脚本。
+前提只有：已安装 DeepSeek Harness 桌面端（dsh）和 Node.js。即使本机**没有 MemPalace**，也只需在仓库根目录执行：
 
-先确保 `dsh` 在 PATH 中（桌面端 CLI 位于 `/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh`，可链接到 `~/.local/bin/dsh`），然后在仓库根目录执行：
+```bash
+./bin/hunyi install
+```
+
+它会先展示完整计划，确认后按顺序执行：
+
+1. 检查 dsh CLI；没有 MemPalace 时通过 `uv` 安装 `mempalace>=3.12.0,<3.13`（缺少 `uv` 时尝试用 Homebrew 安装 uv）
+2. 没有本机 MemPalace HTTP hub 时，启动单写者 hub（macOS 写入 LaunchAgent，可开机自启）
+3. 使用 dsh 标准命令安装插件：`dsh plugin --profile desktop add <本插件包>`
+4. 扫描 `wing_hunyi`，只写入缺失的 `hunyi/*` 种子 key，**不覆盖已有数据**
+5. 运行 `hunyi doctor --profile desktop` 验证并写入安装回执
+
+常用选项：
+
+```bash
+./bin/hunyi install --dry-run     # 只预览计划，不做任何修改
+./bin/hunyi install --yes         # 跳过确认（仅在已明确接受计划时）
+./bin/hunyi install --profile hunyi  # 安装到隔离 profile（默认 desktop）
+```
+
+安装完成后如果 `~/.local/bin` 在 PATH 中，会自动创建 `hunyi` 命令链接，后续可直接运行 `hunyi doctor`。安装或更新后请重启 dsh 桌面端。卸载插件：`dsh plugin --profile desktop remove dsh-hunyi`。
+
+### 只补缺失种子：hunyi init
+
+如果 MemPalace hub 已存在，只想补齐缺失的 `hunyi/*` 数据：
+
+```bash
+./bin/hunyi init            # 预览 + 确认 + 写入 + 读回
+./bin/hunyi init --dry-run  # 只预览
+```
+
+种子写入的 key 固定为：`hunyi/core`、`hunyi/skills/personal-toolbox`、`hunyi/skills/project-agenda`、`hunyi/principles`、`hunyi/tools`、`hunyi/projects`、`hunyi/log`、`hunyi/review`。已有 key 一律跳过。
+
+### 仅安装 dsh 插件（标准命令）
+
+如果 MemPalace 已经就绪，也可以只用 dsh 标准命令安装插件：
 
 ```bash
 dsh plugin --profile desktop add ./dsh-hunyi
 node bin/hunyi doctor --profile desktop
 ```
 
-- 桌面端实际启动的是 `desktop` profile；隔离验证时也可以用 `dsh plugin --profile hunyi add ./dsh-hunyi`。
+- 桌面端实际启动的是 `desktop` profile；隔离验证时用 `dsh plugin --profile hunyi add ./dsh-hunyi`。
 - 插件包自带的 `cordis.patch.yml` 已包含 MemPalace MCP、入口指针、写门禁与审计配置，安装即生效；安装不依赖 `hunyi setup`。
 - 安装或更新后重启一次 dsh 桌面端。
-- 卸载/回滚：`dsh plugin --profile desktop remove dsh-hunyi`。
 
 ## 使用方式
 
@@ -37,10 +71,16 @@ node bin/hunyi doctor --profile desktop
 ```bash
 node bin/hunyi help                          # 查看帮助
 node bin/hunyi --version                     # 查看版本
+node bin/hunyi install --dry-run             # 预览从零安装计划
+node bin/hunyi install                       # 从零一条命令安装
+node bin/hunyi init --dry-run                # 预览缺失种子
+node bin/hunyi init                          # 只补缺失种子
 node bin/hunyi doctor                        # 自检默认 hunyi profile
 node bin/hunyi doctor --profile desktop      # 自检桌面端 profile
 node bin/hunyi doctor --profile desktop --json
 ```
+
+安装完成后若 `~/.local/bin/hunyi` 已创建，上述命令可简写为 `hunyi ...`。
 
 `doctor` 是只读自检，检查：
 
@@ -88,7 +128,7 @@ node bin/hunyi doctor --audit-dir <dir>       # 指定检查的审计目录
 
 写入门禁会自动生效：只读的 MemPalace 工具调用直接放行；非只读调用（写入、更新、删除等）会弹出确认，未确认不会执行。只读白名单来自 hub 的 `tools/list` 与 `readOnlyHint`；白名单不可用时按 fail-closed 处理。
 
-> 当前 v0.1 第一批已具备：入口指针、MemPalace MCP 读取/写门禁、本地审计、`help`/`doctor`。`hunyi setup`、`hunyi init`、种子数据（`hunyi/skills`、`hunyi/projects` 等）和 OpenCode 托管块适配将在下一批实现；在此之前 `新建项目` 等完整流程可能只能部分运行。
+> 当前 v0.1 已具备：入口指针、MemPalace MCP 读取/写门禁、本地审计、`install`/`init`/`help`/`doctor` 与 8 个 `hunyi/*` 种子定义。OpenCode 托管块适配将在下一批实现。
 
 ## 文档
 

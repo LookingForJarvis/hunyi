@@ -1,9 +1,11 @@
 /**
- * hunyi 管理命令入口（v0.1 第一批：help / doctor）。
+ * hunyi 管理命令入口：help / install / init / doctor。
  */
 import { readFileSync } from 'node:fs'
 import { DEFAULT_PROFILE } from './paths.js'
 import { formatDoctorReport, runDoctor } from './doctor.js'
+import { InitError, runInit } from './init.js'
+import { InstallError, runInstall } from './install.js'
 
 function readVersion() {
   try {
@@ -18,15 +20,32 @@ const HELP_TEXT = `浑仪（hunyi）— 本地跨 agent 的规则与项目治理
 
 用法：
   hunyi help [command]
+  hunyi install [--profile <name>] [--yes] [--dry-run] [--hub-url <url>]
+  hunyi init [--yes] [--dry-run] [--hub-url <url>]
   hunyi doctor [--profile <name>] [--json] [--hub-url <url>] [--audit-dir <dir>]
 
 选项：
-  -p, --profile <name>  dsh profile 名称（默认 ${DEFAULT_PROFILE}）
+  -p, --profile <name>  dsh profile 名称（install 默认 desktop；其他命令默认 ${DEFAULT_PROFILE}）
+  -y, --yes             跳过确认直接执行（仅在你已明确接受预览内容时使用）
+  --dry-run             只打印计划/预览，不做任何修改
   --json                doctor 输出结构化 JSON
-  --hub-url <url>       doctor 使用的 hub 基地址（默认 http://127.0.0.1:8765）
+  --hub-url <url>       指定 hub 基地址（默认 http://127.0.0.1:8765）
   --audit-dir <dir>     doctor 检查的审计目录（默认 $DSH_HOME/hunyi/logs）
   -h, --help            显示帮助
   -V, --version         显示版本
+
+install（从零一条命令安装）：
+  1. 检查 dsh CLI；没有 MemPalace 时用 uv 自动安装（缺 uv 时尝试 Homebrew 安装 uv）
+  2. 没有本机 MemPalace HTTP hub 时，启动单写者 hub（macOS 用 LaunchAgent，可开机自启）
+  3. 用 dsh 标准命令安装插件：dsh plugin --profile desktop add <本插件包>
+  4. 检查 wing_hunyi，只写入缺失的 hunyi/* 种子 key，不覆盖已有数据
+  5. 运行 doctor 验证并写安装回执
+  默认先显示完整计划并请求一次确认；--dry-run 只预览。
+
+init（只补缺失种子）：
+  要求 MemPalace hub 已就绪；读取 wing_hunyi 已有逻辑 key，只对缺失的
+  hunyi/core、hunyi/skills/*、principles/tools/projects/log/review 写入种子，
+  预览 → 确认 → 写入 → 读回校验；不覆盖已有语义数据。
 
 doctor（只读自检）：
   检查 dsh CLI 与版本、profile 中的插件安装、MCP 配置组合、hub 健康、
@@ -37,18 +56,16 @@ doctor（只读自检）：
 在 dsh 会话中的触发口令：
   新建项目 / 更新项目 / 周回顾 / 给建议 / 浑仪帮助
   入口指针只有 4 行；规则正文在 MemPalace hunyi/*，按需读取。
-
-尚未实现（下一批）：
-  hunyi setup   配置预览、确认、回滚清单
-  hunyi init    只对缺失的 hunyi/* key 提出种子草案并确认后写入
 `
 
 function parseArgs(argv) {
   const opts = {
     command: 'help',
     commandSet: false,
-    profile: DEFAULT_PROFILE,
+    profile: undefined,
     json: false,
+    yes: false,
+    dryRun: false,
     hubUrl: undefined,
     auditDir: undefined,
     help: false,
@@ -63,6 +80,10 @@ function parseArgs(argv) {
       opts.version = true
     } else if (arg === '--json') {
       opts.json = true
+    } else if (arg === '--yes' || arg === '-y') {
+      opts.yes = true
+    } else if (arg === '--dry-run') {
+      opts.dryRun = true
     } else if (arg === '--profile' || arg === '-p') {
       const value = argv[i + 1]
       if (!value || value.startsWith('-')) throw new Error(`${arg} 需要一个 profile 名称`)
@@ -118,15 +139,51 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
     return 0
   }
 
-  if (opts.command !== 'doctor') {
-    stderr.write(`hunyi: 未知命令：${opts.command}\n运行 hunyi help 查看可用命令。\n`)
-    return 2
+  const profile = opts.profile || (opts.command === 'install' ? 'desktop' : DEFAULT_PROFILE)
+  const common = {
+    env,
+    profile,
+    stdout,
+    stderr,
+    ...(opts.hubUrl ? { hubUrl: opts.hubUrl } : {}),
   }
 
   try {
+    if (opts.command === 'install') {
+      const result = await runInstall({
+        ...common,
+        yes: opts.yes,
+        dryRun: opts.dryRun,
+        ...(io.confirm ? { confirm: io.confirm } : {}),
+        ...(io.input ? { input: io.input } : {}),
+        ...(io.output ? { output: io.output } : {}),
+        ...(io.installDeps ? io.installDeps : {}),
+      })
+      return result.code ?? (result.ok ? 0 : 1)
+    }
+
+    if (opts.command === 'init') {
+      const result = await runInit({
+        ...common,
+        yes: opts.yes,
+        dryRun: opts.dryRun,
+        ...(io.confirm ? { confirm: io.confirm } : {}),
+        ...(io.input ? { input: io.input } : {}),
+        ...(io.output ? { output: io.output } : {}),
+        ...(io.initDeps ? io.initDeps : {}),
+      })
+      if (result.cancelled) return 1
+      return result.ok ? 0 : 1
+    }
+
+    if (opts.command !== 'doctor') {
+      stderr.write(`hunyi: 未知命令：${opts.command}\n运行 hunyi help 查看可用命令。\n`)
+      return 2
+    }
+
     const report = await runDoctor({
       env,
-      profile: opts.profile,
+      profile,
       ...(opts.hubUrl ? { hubUrl: opts.hubUrl } : {}),
       ...(opts.auditDir ? { auditDir: opts.auditDir } : {}),
     })
@@ -137,7 +194,10 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
     }
     return report.ok ? 0 : 1
   } catch (error) {
-    stderr.write(`hunyi doctor 执行失败：${error?.message || String(error)}\n`)
+    const label =
+      opts.command === 'install' ? 'hunyi install' : opts.command === 'init' ? 'hunyi init' : 'hunyi doctor'
+    stderr.write(`${label} 执行失败：${error?.message || String(error)}\n`)
+    if (error instanceof InstallError || error instanceof InitError) return 1
     return 2
   }
 }

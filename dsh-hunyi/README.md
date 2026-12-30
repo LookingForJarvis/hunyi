@@ -2,11 +2,28 @@
 
 浑仪的 dsh 插件（主载体与总装配器）：注入薄入口指针、装配 MemPalace MCP 客户端、提供写门禁与本地审计。
 
-> v0.1 开发中：第一批已实现插件运行时与 `hunyi help` / `hunyi doctor`；`setup` / `init` 将在下一批实现。规则正文不存放在本包，运行时以 MemPalace `hunyi/*` 为唯一事实源。
+> v0.1 开发中：已实现插件运行时、`hunyi install`（从零一条命令安装，含缺失 MemPalace 时自动安装与启动 hub）、`hunyi init`（只补缺失种子）、`hunyi doctor` / `help`。规则正文不存放在本包，运行时以 MemPalace `hunyi/*` 为唯一事实源。
 
 ## 安装
 
-使用 dsh 标准插件命令即可，不需要额外安装脚本。先确保 `dsh` 在 PATH 中（例如将桌面端 CLI 链接到 `~/.local/bin/dsh`），然后在 `hunyi-source` 仓库根目录执行：
+### 从零一条命令安装（推荐）
+
+在 `hunyi-source` 仓库根目录执行：
+
+```bash
+./bin/hunyi install
+```
+
+安装器会先预览并确认，然后自动处理缺失的 MemPalace（`uv tool install mempalace>=3.12.0,<3.13`，必要时通过 Homebrew 安装 uv）、启动本机单写者 HTTP hub（macOS 使用 LaunchAgent）、用 dsh 标准命令安装本插件、只写入缺失的 `hunyi/*` 种子 key，最后运行 doctor 验证。
+
+```bash
+./bin/hunyi install --dry-run   # 只预览，不修改
+./bin/hunyi install --yes       # 跳过确认
+```
+
+### 仅安装插件（标准命令）
+
+MemPalace 已就绪时，只需 dsh 标准命令：
 
 ```bash
 # 桌面端实际使用的 profile
@@ -20,6 +37,13 @@ dsh plugin --profile hunyi add ./dsh-hunyi
 
 ```bash
 dsh plugin --profile desktop remove dsh-hunyi
+```
+
+### 只补缺失种子
+
+```bash
+./bin/hunyi init            # 预览 → 确认 → 写入 → 读回
+./bin/hunyi init --dry-run  # 只预览
 ```
 
 插件包自带的 `cordis.patch.yml` 会装配两行，因此标准安装命令本身就是完整安装过程：
@@ -67,6 +91,8 @@ dsh plugin --profile desktop remove dsh-hunyi
 ```bash
 npm test
 node bin/hunyi help
+node bin/hunyi install --dry-run
+node bin/hunyi init --dry-run
 node bin/hunyi doctor
 node bin/hunyi doctor --json
 ```

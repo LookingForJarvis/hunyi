@@ -12,9 +12,10 @@ test('help 与 version 可用', () => {
 
   const help = spawnSync(process.execPath, [bin, 'help'], { encoding: 'utf8' })
   assert.equal(help.status, 0)
+  assert.match(help.stdout, /hunyi install/)
+  assert.match(help.stdout, /hunyi init/)
   assert.match(help.stdout, /hunyi doctor/)
   assert.match(help.stdout, /新建项目/)
-  assert.match(help.stdout, /尚未实现/)
 })
 
 test('未知命令返回 2 且给出提示', () => {
