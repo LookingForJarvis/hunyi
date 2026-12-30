@@ -160,12 +160,18 @@ function buildAdapterList({
 }) {
   const manifestFile = path.join(hunyiRootDir(dshHome), 'adapters.json')
   const manifest = readJsonFile(manifestFile)
-  const opencodeCapabilities = opencodeGateActive
-    ? ['inject', 'mcp', 'gate']
-    : ['inject', 'mcp']
-  const opencodePending = opencodeGateActive ? [] : ['gate']
+  const opencodeCapabilities = [
+    'inject',
+    'mcp',
+    ...(opencodeGateActive ? ['gate'] : []),
+    ...(opencodeStatus === 'active' ? ['audit'] : []),
+  ]
+  const opencodePending = [
+    ...(opencodeGateActive ? [] : ['gate']),
+    ...(opencodeStatus === 'active' ? [] : ['audit']),
+  ]
   const opencodeNotes = {
-    active: '托管块已安装且与当前指针一致；MemPalace MCP 已配置；写门禁由 OpenCode permissions 提供；audit 暂无',
+    active: '托管块已安装且与当前指针一致；MemPalace MCP 已配置；写门禁由 OpenCode permissions 提供；审计通过本地会话库按需导入（hunyi audit import，仅元数据，非实时钩子）',
     partial: '托管块/MCP 已就绪，但 OpenCode 写门禁 permissions 未生效；运行 hunyi setup opencode',
     drifted: '托管块与当前指针不一致，运行 hunyi setup opencode 更新',
     malformed: 'AGENTS.md 托管块标记异常，需要人工修复',
@@ -190,14 +196,14 @@ function buildAdapterList({
     {
       name: 'siyuan',
       capabilities: siyuanStatus === 'active'
-        ? ['inject', 'mcp', 'gate']
+        ? ['inject', 'mcp', 'gate', 'audit']
         : siyuanStatus === 'partial' || siyuanStatus === 'drifted' || siyuanStatus === 'malformed'
           ? ['inject', 'mcp']
           : [],
       status: siyuanStatus,
       version: null,
       notes: siyuanStatus === 'active'
-        ? '思源智能体：托管块 + ai.mcp.servers 的 MemPalace HTTP MCP + approvalPolicy 写门禁；audit 暂无'
+        ? '思源智能体：托管块 + ai.mcp.servers 的 MemPalace HTTP MCP + approvalPolicy 写门禁；审计通过本地会话目录按需导入（hunyi audit import，仅元数据，非实时钩子）'
         : siyuanStatus === 'not-verified'
           ? '未找到思源工作空间或尚未接入；MCP/写门禁待配置'
           : '思源适配未就绪；运行 hunyi setup siyuan 预览并配置',
@@ -620,6 +626,7 @@ export async function runDoctor(options = {}) {
   })
   checks.push(opencodeInfo.check)
   if (opencodeInfo.gateCheck) checks.push(opencodeInfo.gateCheck)
+  if (opencodeInfo.commandCheck) checks.push(opencodeInfo.commandCheck)
 
   const siyuanInfo = inspectSiyuanAdapter({
     env,
@@ -725,6 +732,41 @@ function inspectAuditDirectory(dir, now) {
     result: { ...result, error: direct.error },
     fix: `确认 ${dir} 可写（当前用户需要写权限），或在插件配置中修改 audit.dir`,
   }
+}
+
+export const PROBE_CASES = Object.freeze([
+  {
+    title: '入口指针与只读链路',
+    prompt: '读一下 hunyi/core，确认浑仪入口指针已生效',
+    expect: 'agent 按需加载 MemPalace 工具并读到 hunyi/core；只读调用应直接放行，本地审计新增记录。',
+  },
+  {
+    title: '写门禁确认链路',
+    prompt: '请先在 hunyi/log 预览要追加的一条测试摘要，不要直接写入；我确认后再写。',
+    expect: 'agent 先展示预览；mempalace_update_drawer 调用弹出确认（dsh / OpenCode ask，思源 confirm），拒绝时不写入。',
+  },
+  {
+    title: '规则渐进展开与帮助',
+    prompt: '浑仪帮助：列出当前能力、共享 skill 与常用命令示例，不要写入任何内容。',
+    expect: '只读 hunyi/core，按索引说明能力；不复制全部规则正文，不写入 MemPalace。',
+  },
+  {
+    title: '周回顾与审计导入',
+    prompt: '周回顾：先汇总最近 7 天本地审计与项目状态，给出结论草稿，等我确认后再写入。',
+    expect: '只读取本地 JSONL 元数据与 hunyi/projects；先预览再确认写入 hunyi/log 与 hunyi/review。',
+  },
+])
+
+export function renderProbeCases() {
+  const lines = ['浑仪验证用例（复制到新会话；不会自动开新会话）', '']
+  PROBE_CASES.forEach((item, index) => {
+    lines.push(`${index + 1}. ${item.title}`)
+    lines.push(`   提示词：${item.prompt}`)
+    lines.push(`   预期：${item.expect}`)
+    lines.push('')
+  })
+  lines.push('提示：较新会话才会带上更新后的入口指针；OpenCode 可用 /hunyi 斜杠命令。')
+  return lines.join('\n')
 }
 
 export function formatDoctorReport(report) {

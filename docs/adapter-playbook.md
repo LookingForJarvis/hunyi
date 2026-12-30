@@ -11,13 +11,13 @@
 | `inject` | 系统提示词/规则文件是否支持托管块或插件注入 | 只保留托管块指针 |
 | `mcp` | 是否能配置 Streamable HTTP MCP，是否已有本机 hub | 声明仅人工/只读 |
 | `gate` | 是否有原生权限/审批规则可拦截工具调用 | 用语言层提示，不声称硬门禁 |
-| `audit` | 是否有工具执行事件或本地日志钩子 | 不记录，明确声明 `audit` 暂无 |
+| `audit` | 是否有工具执行事件或本地日志钩子；没有钩子时是否能只读导入本地会话元数据 | 明确声明为“按需导入（非实时钩子）”或 `audit` 暂无 |
 
 已落地的三种宿主机制：
 
 - **dsh**：插件 API 注入 `systemPrompt.section()`；`tools/pre-execute` 门禁；`tools/result` 写本地 JSONL 审计。
-- **OpenCode**：`AGENTS.md` 托管块注入；`opencode.json` 的 `permissions` 数组提供 `ask`/`allow` 门禁；Node 侧无 audit。
-- **SiYuan 智能体**：`data/ai/AGENTS.md` 托管块注入；内核 API 写 `ai.mcp.servers`；`ai.agent.approvalPolicy` 提供 `confirm`/`allow` 门禁；无统一 audit。
+- **OpenCode**：`AGENTS.md` 托管块注入；`opencode.json(c)` 的 `permissions` 数组提供 `ask`/`allow` 门禁；`commands/hunyi.md` 提供 `/hunyi` 命令；审计通过 `hunyi audit import` 只读本地 SQLite 会话库元数据按需导入。
+- **SiYuan 智能体**：`data/ai/AGENTS.md` 托管块注入；内核 API 写 `ai.mcp.servers`；`ai.agent.approvalPolicy` 提供 `confirm`/`allow` 门禁；审计通过 `hunyi audit import` 只读本地会话文件元数据按需导入。
 
 ## 2. 四条固化约定
 
@@ -36,8 +36,9 @@
 ## 4. 配置修改的安全模式
 
 - **正在运行的宿主优先走本机 API**，不要直接改它可能回写的配置文件（例如思源 `conf.json` 通过 `/api/setting/patch`）。
-- **纯 JSON 才自动结构化改写**；含注释的 JSONC 不自动改写（避免丢注释和密钥），`doctor` 提示人工处理。
+- **JSON 直接结构化改写，JSONC 用文本局部改写**：解析时兼容注释/尾随逗号；写入 JSONC 时只替换目标键/值范围（如 `permissions`、`mcp.servers.mempalace`），保留其他位置的注释、格式与用户字段，并在写入前校验解析结果与预期对象一致；被改写字段内部的注释会规范化。
 - **只增删自己管理的规则**：在 `$DSH_HOME/hunyi/state/<adapter>-*.json` 记录受管规则/服务 ID，移除时只清理自己的部分，保留用户已有规则。
+- **额外的托管文件用显式标记保护**：例如 OpenCode 的 `/hunyi` 命令文件带 `hunyi:managed` 标记；遇到同名非托管文件时拒绝覆盖，移除时也保留非托管文件。
 - **不输出密钥**：预览、日志、回执只展示配置结构、计数和路径，不打印 headers、token、API key。
 - **写完必读回**：以宿主实际状态（API 或文件）为准校验，而不是相信写入调用成功。
 
@@ -45,8 +46,9 @@
 
 当 SSOT 里的条目为空、而人类笔记已经有结构时，用固定的只读来源做单向同步，而不是让用户手工抄一遍：
 
-- 固定来源：单个工具表 AV 或若干固定目录；来源路径集中在代码常量，便于后续调整。
+- 固定来源：单个工具表 AV 或若干固定目录；默认路径集中在代码常量，同时支持 CLI 参数与 `$DSH_HOME/hunyi/state/sync-sources.json` 覆盖，便于目录调整。
 - 解析降级：结构化表按字段直接转换；普通目录按标题/首段/显式字段（下一步、卡点）提取，不凭空补全。
+- 保留人工校准：原则的 `可操作表述`/`偏离信号`/`复查点` 与项目的 `状态`/`下一步`/`卡点`/较新更新时间在后续同步时保留；但思源文档显式写出的下一步/卡点优先。
 - 受管标记：每条同步条目带 `来源：思源 <path>`；同步只替换受管条目，手工条目保留；缺失的旧受管条目在预览中列为移除。
 - 同步流程同样是：只读预览 → 一次确认 → 备份目标抽屉 → 写入 → 读回 → 回执；不修改来源笔记。
 - 空容器/无正文文档跳过并在预览中列出，避免把目录误当项目。
@@ -62,8 +64,8 @@
 | agent | inject | mcp | gate | audit | 配置入口 |
 | --- | --- | --- | --- | --- | --- |
 | **dsh** | 插件 4 行指针 | `@deepseek-ai/dsh-mcp-client` | `tools/pre-execute` → `ask` | 本地 JSONL（仅元数据） | `cordis.patch.yml` |
-| **OpenCode** | `AGENTS.md` 托管块 | `opencode.json` `mcp.servers.mempalace` | `permissions`：`mempalace_* → ask` + 只读 `allow` | 暂无 | `AGENTS.md` + `opencode.json` |
-| **SiYuan 智能体** | `data/ai/AGENTS.md` 托管块 | 内核 API 写入 `ai.mcp.servers` | `ai.agent.approvalPolicy`：写入 `confirm` + 只读 `allow` | 暂无 | `AGENTS.md` + 思源内核配置 |
+| **OpenCode** | `AGENTS.md` 托管块 | `opencode.json(c)` `mcp.servers.mempalace` | `permissions`：`mempalace_* → ask` + 只读 `allow` | 本地 SQLite 会话元数据按需导入（`audit import`） | `AGENTS.md` + `opencode.json(c)` + `commands/hunyi.md` |
+| **SiYuan 智能体** | `data/ai/AGENTS.md` 托管块 | 内核 API 写入 `ai.mcp.servers` | `ai.agent.approvalPolicy`：写入 `confirm` + 只读 `allow` | 本地会话文件元数据按需导入（`audit import`） | `AGENTS.md` + 思源内核配置 |
 | 其他 MCP 客户端 | 按客户端能力 | 直连 `http://127.0.0.1:8765/mcp` | 由客户端权限/人工确认 | 按客户端能力 | 客户端自身 |
 
 ## 7. 新适配器落地清单
@@ -73,5 +75,6 @@
 - [ ] 找到宿主原生门禁原语，映射 hub `readOnlyHint` 为只读放行、其余为确认/询问
 - [ ] 实现 `setup <agent>`：`--dry-run`、确认、备份、读回、`--remove`、幂等
 - [ ] 实现 `doctor` 检查：托管块、MCP、门禁配置漂移、能力声明
+- [ ] 若宿主没有实时审计钩子：实现 `audit import` 只读会话元数据（幂等去重、不存参数/正文），能力声明标“按需导入（非实时）”
 - [ ] 单元测试覆盖预览、取消、写入、幂等、移除、异常标记
 - [ ] 更新本手册与 `docs/adapters.md` 的适配器矩阵

@@ -3,12 +3,15 @@
  */
 import { readFileSync } from 'node:fs'
 import { AdapterError, runSetupOpenCode } from './adapters.js'
+import { AuditImportError, runAuditImport } from './audit-import.js'
 import { runSetupSiyuan } from './siyuan.js'
 import { runSyncSiyuan, SyncError } from './siyuan-sync.js'
 import { ReviewError, runReview } from './review.js'
-import { runUpgrade } from './upgrade.js'
+import { applyUpgradeProposals, runUpgrade } from './upgrade.js'
+import { DashboardError, runDashboard } from './dashboard.js'
+import { ScheduleError, installSchedule, removeSchedule, statusSchedule } from './schedule.js'
 import { DEFAULT_PROFILE } from './paths.js'
-import { formatDoctorReport, runDoctor } from './doctor.js'
+import { formatDoctorReport, renderProbeCases, runDoctor } from './doctor.js'
 import { InitError, runInit } from './init.js'
 import { InstallError, runInstall } from './install.js'
 
@@ -24,15 +27,19 @@ function readVersion() {
 const HELP_TEXT = `浑仪（hunyi）— 本地跨 agent 的规则与项目治理层
 
 用法：
-  hunyi help [command]
+  hunyi help [command|examples]
   hunyi install [--profile <name>] [--yes] [--dry-run] [--hub-url <url>]
   hunyi init [--yes] [--dry-run] [--hub-url <url>]
   hunyi setup opencode [--yes] [--dry-run] [--remove]
   hunyi setup siyuan [--yes] [--dry-run] [--remove]
   hunyi sync siyuan [--only tools|projects|principles] [--yes] [--dry-run] [--hub-url <url>]
   hunyi review [--days <n>] [--conclusion <text>] [--yes] [--dry-run] [--hub-url <url>]
-  hunyi upgrade [--days <n>] [--yes] [--dry-run] [--hub-url <url>]
-  hunyi doctor [--profile <name>] [--json] [--hub-url <url>] [--audit-dir <dir>]
+  hunyi upgrade [--days <n>] [--proposals <file>] [--json] [--yes] [--dry-run] [--hub-url <url>]
+  hunyi upgrade apply <file> [--id <id>] [--yes] [--dry-run] [--hub-url <url>]
+  hunyi dashboard [--output <file>] [--summary <file>] [--snapshot <file>] [--hub-url <url>]
+  hunyi audit import [--source all|opencode|siyuan] [--days <n>]
+  hunyi schedule status|install|remove [--job review|dashboard] [--weekday <0-6>] [--hour <0-23>] [--minute <0-59>] [--yes] [--dry-run]
+  hunyi doctor [--profile <name>] [--json] [--probe] [--hub-url <url>] [--audit-dir <dir>]
 
 选项：
   -p, --profile <name>  dsh profile 名称（install 默认 desktop；其他命令默认 ${DEFAULT_PROFILE}）
@@ -40,12 +47,24 @@ const HELP_TEXT = `浑仪（hunyi）— 本地跨 agent 的规则与项目治理
   --dry-run             只打印计划/预览，不做任何修改
   --remove              setup opencode / siyuan 时移除托管块与受管配置
   --only <kind>         sync siyuan 只识别 tools、projects 或 principles
-  --days <n>            review / upgrade 统计最近 n 天（默认 review 7，upgrade 30）
+  --tool-path <hpath>   sync siyuan 覆盖工具表来源路径（可重复）
+  --project-dir <hpath> sync siyuan 覆盖项目目录（可重复）
+  --principle-path <hpath> sync siyuan 覆盖原则笔记路径（可重复）
+  --days <n>            review / upgrade / audit import 统计最近 n 天（默认 review 7，upgrade/audit 30）
   --conclusion <text>   review 时同时写入 hunyi/review 的周回顾结论
-  --json                doctor 输出结构化 JSON
+  --proposals <file>    upgrade 合并 agent/LLM 生成的结构化提案 JSON
+  --id <id>             upgrade apply 只应用指定 id 的提案
+  --output <file>       dashboard 输出 HTML 路径（默认 $DSH_HOME/hunyi/state/dashboard.html）
+  --summary <file>      dashboard 读取大模型总结 JSON（含 summaryDurationMs）
+  --snapshot <file>     dashboard 额外输出结构化状态快照 JSON（供大模型总结使用）
+  --source <name>       audit import 指定来源：all / opencode / siyuan
+  --job <name>          schedule 指定任务：review / dashboard（默认 review）
+  --weekday/--hour/--minute  schedule 的每周执行时间（默认周日 20:00）
+  --json                doctor / upgrade 输出结构化 JSON
+  --probe               doctor 输出可粘贴到新会话的验证用例
   --hub-url <url>       指定 hub 基地址（默认 http://127.0.0.1:8765）
   --audit-dir <dir>     doctor 检查的审计目录（默认 $DSH_HOME/hunyi/logs）
-  -h, --help            显示帮助
+  -h, --help            显示帮助（hunyi help <command> 查看单命令示例）
   -V, --version         显示版本
 
 install（从零一条命令安装）：
@@ -85,6 +104,8 @@ sync siyuan（从思源固定目录/工具表识别并同步到 MemPalace）：
     笔记目录结构设计），提取原文/出处/可操作表述/偏离信号/复查点，写入 hunyi/principles。
   只替换带「来源：思源」的受管条目，保留手工条目；预览 → 确认 → 备份 → 写入 →
   读回；不改动思源笔记本身。支持 --dry-run、--yes、--only tools|projects|principles。
+  来源可用 --tool-path / --project-dir / --principle-path 覆盖（可重复），也可在
+  $DSH_HOME/hunyi/sync-sources.json 中配置 toolRegistryPaths / projectDirs / principlePaths。
 
 review（周回顾摘要）：
   读取本地 dsh 审计 JSONL（仅元数据）与 hunyi/projects 状态，汇总调用/门禁/
@@ -103,9 +124,108 @@ doctor（只读自检）：
   全部正常或只有盲区时退出码为 0；存在异常为 1；参数/执行错误为 2。
 
 在 dsh 会话中的触发口令：
-  新建项目 / 更新项目 / 周回顾 / 给建议 / 浑仪帮助
+  新建项目 / 更新项目 / 周回顾 / 给建议 / 浑仪帮助 / 浑仪升级
   入口指针只有 4 行；规则正文在 MemPalace hunyi/*，按需读取。
+  OpenCode 可直接用 /hunyi 斜杠命令（由 hunyi setup opencode 管理）。
+
+使用示例：
+  hunyi help examples                             查看完整使用示例
+  hunyi sync siyuan --only principles --dry-run   只预览原则同步
+  hunyi review --dry-run --days 7                 预览周回顾摘要
+  hunyi audit import --days 30                    导入 OpenCode/思源本地会话元数据
+  hunyi upgrade --json --days 30                  输出证据与提案 JSON
+  hunyi upgrade --proposals proposals.json --yes  合并提案到 hunyi/review
+  hunyi upgrade apply proposals.json --dry-run    预览逐项应用提案
+  hunyi dashboard --snapshot state.json           生成看板与结构化快照
+  hunyi schedule install --job review --dry-run   预览每周回顾定时任务
+  hunyi doctor --probe                            输出新会话验证用例
 `
+
+const EXAMPLES_TEXT = `浑仪使用示例（full shots）
+
+1. 安装与自检
+   hunyi install --dry-run
+   hunyi install
+   hunyi doctor --profile desktop
+   hunyi doctor --probe
+
+2. 会话触发（dsh / OpenCode / 思源）
+   新会话：
+     - 触发口令：新建项目 / 更新项目 / 周回顾 / 给建议 / 浑仪帮助 / 浑仪升级
+     - OpenCode 斜杠命令：/hunyi 帮助、/hunyi 周回顾、/hunyi 给建议
+   预期：按需加载 MemPalace 工具 → 读取 hunyi/core → 按索引读取相关条目。
+
+3. 新建项目
+   对 agent 说：“新建项目：<名字>，理由是 <...>”
+   agent 读取 hunyi/core + project-agenda + principles → 按原则检查 → 预览条目 → 确认后写入 hunyi/projects。
+
+4. 更新项目
+   对 agent 说：“更新项目：<名字>，下一步是 <...>，卡点是 <...>”
+   agent 读取当前条目 → 预览变更 → 确认后写入；保留全生命周期记录。
+
+5. 周回顾
+   hunyi audit import --days 7          # 导入 OpenCode / 思源本地会话元数据
+   hunyi review --dry-run --days 7      # 预览审计摘要 + 项目状态
+   hunyi review --days 7                # 确认后写入 hunyi/log
+   hunyi review --days 7 --conclusion "本周结论..."
+   hunyi schedule install --job review  # macOS 每周自动运行 review
+   会话内直接说：“周回顾”。
+
+6. 给建议
+   对 agent 说：“给建议：<当前问题>”
+   agent 只读进行中项目 + 最近日志 + 相关原则，在询问范围内给建议，默认不写。
+
+7. 工具维护
+   hunyi sync siyuan --only tools --dry-run
+   hunyi sync siyuan --only tools
+   或对 agent 说：“查工具 / 登记工具”（personal-toolbox）。
+
+8. 原则与同步
+   hunyi sync siyuan --only principles --dry-run
+   hunyi sync siyuan --only principles
+   支持 --tool-path / --project-dir / --principle-path 覆盖来源，或在
+   $DSH_HOME/hunyi/sync-sources.json 配置 toolRegistryPaths / projectDirs / principlePaths。
+
+9. 自我进化（只提案 → 逐项确认应用）
+   hunyi upgrade --json --days 30 > evidence.json
+   # agent 或你根据证据生成 proposals.json（含 diff、风险、可选 apply.key/content）
+   hunyi upgrade --proposals proposals.json
+   hunyi upgrade apply proposals.json --dry-run
+   hunyi upgrade apply proposals.json --id <proposal-id>
+
+10. 看板（可选大模型总结）
+    hunyi dashboard --snapshot $DSH_HOME/hunyi/state/dashboard-snapshot.json
+    # 基于快照写 summary JSON（含 summaryDurationMs/summary/highlights/focus/risks）
+    hunyi dashboard --summary summary.json
+    # 打开 $DSH_HOME/hunyi/state/dashboard.html，可看到“看板加载时间 = 大模型总结 + 程序执行”
+
+11. 定时任务（macOS LaunchAgent）
+    hunyi schedule status
+    hunyi schedule install --job dashboard --weekday 1 --hour 9 --dry-run
+    hunyi schedule remove --job review
+
+12. OpenCode / 思源适配
+    hunyi setup opencode --dry-run
+    hunyi setup opencode    # 托管块 + MCP + permissions 写门禁 + /hunyi 斜杠命令
+    hunyi setup siyuan --dry-run
+    hunyi setup siyuan      # 托管块 + MCP + approvalPolicy 写门禁
+    # 配置为 JSONC 的 opencode.jsonc 会保留注释做局部改写；备份在 $DSH_HOME/hunyi/state/backups/
+`
+
+const COMMAND_HELP = {
+  install: `用法：hunyi install [--profile <name>] [--yes] [--dry-run]\n从零安装：检查 dsh、安装/启动 MemPalace hub、安装 dsh-hunyi 插件、补齐缺失种子、运行 doctor。\n示例：hunyi install --dry-run / hunyi install`,
+  init: `用法：hunyi init [--yes] [--dry-run] [--hub-url <url>]\n只补缺失的 hunyi/* 种子 key，不覆盖已有数据；预览 → 确认 → 写入 → 读回。`,
+  setup: `用法：hunyi setup opencode|siyuan [--yes] [--dry-run] [--remove]\nOpenCode：托管块 + MCP + permissions 写门禁 + /hunyi 斜杠命令（支持 JSONC 局部改写）。\n思源：AGENTS.md 托管块 + ai.mcp.servers + approvalPolicy 写门禁。\n修改前备份，写入后读回校验；--remove 只移除托管部分。`,
+  sync: `用法：hunyi sync siyuan [--only tools|projects|principles] [--dry-run] [--yes]\n可选 --tool-path / --project-dir / --principle-path 覆盖来源（可重复），或配置 $DSH_HOME/hunyi/sync-sources.json。\n只替换带“来源：思源”的受管条目，保留手工条目与已校准字段。`,
+  review: `用法：hunyi review [--days <n>] [--conclusion <text>] [--dry-run] [--yes]\n汇总本地审计 JSONL 元数据（含可选导入的 OpenCode/思源会话元数据）与项目状态，写入 hunyi/log；--conclusion 同时写 hunyi/review。`,
+  upgrade: `用法：hunyi upgrade [--days <n>] [--proposals <file>] [--json] [--dry-run] [--yes]\n      hunyi upgrade apply <file> [--id <id>] [--dry-run] [--yes]\n生成/合并证据驱动提案写入 hunyi/review；--json 输出证据供 agent 生成更完整提案；apply 逐项确认应用带 apply.key/content 的提案（白名单 key、备份、读回）。`,
+  dashboard: `用法：hunyi dashboard [--output <file>] [--snapshot <file>] [--summary <file>]\n读取 hunyi/* 生成静态 HTML 看板。--snapshot 输出结构化状态；--summary 传入大模型总结 JSON（含 summaryDurationMs），页面显示“看板加载时间 = 大模型总结 + 程序执行”。`,
+  audit: `用法：hunyi audit import [--source all|opencode|siyuan] [--days <n>]\n只读提取 OpenCode 会话库与思源智能体会话中的 MemPalace 工具调用元数据，幂等追加到本地审计 JSONL；不读取参数正文或对话。`,
+  schedule: `用法：hunyi schedule status|install|remove [--job review|dashboard] [--weekday 0-6] [--hour 0-23] [--minute 0-59] [--days <n>] [--dry-run] [--yes]\nmacOS LaunchAgent 定时任务；默认 review 每周日 20:00 运行 hunyi review --yes --days 7。`,
+  doctor: `用法：hunyi doctor [--profile <name>] [--json] [--probe] [--hub-url <url>] [--audit-dir <dir>]\n只读自检 hub、插件、白名单、审计目录与适配器（含 OpenCode/思源 gate、斜杠命令、能力声明）。--probe 输出可粘贴新会话的验证用例。`,
+  examples: EXAMPLES_TEXT,
+  help: `用法：hunyi help [command|examples]\n查看全部帮助或单命令用法；hunyi help examples 列出完整使用示例。`,
+}
 
 function parseArgs(argv) {
   const opts = {
@@ -119,6 +239,20 @@ function parseArgs(argv) {
     only: undefined,
     days: undefined,
     conclusion: undefined,
+    toolPaths: [],
+    projectDirs: [],
+    principlePaths: [],
+    output: undefined,
+    summary: undefined,
+    snapshot: undefined,
+    source: undefined,
+    proposalFile: undefined,
+    proposalId: undefined,
+    job: undefined,
+    weekday: undefined,
+    hour: undefined,
+    minute: undefined,
+    probe: false,
     extra: [],
     hubUrl: undefined,
     auditDir: undefined,
@@ -142,7 +276,7 @@ function parseArgs(argv) {
       opts.remove = true
     } else if (arg === '--only') {
       const value = argv[i + 1]
-      if (!value || value.startsWith('-')) throw new Error('--only 需要 tools 或 projects')
+      if (!value || value.startsWith('-')) throw new Error('--only 需要 tools、projects 或 principles')
       opts.only = value
       i += 1
     } else if (arg === '--days') {
@@ -150,10 +284,54 @@ function parseArgs(argv) {
       if (!value || value.startsWith('-')) throw new Error('--days 需要一个整数')
       opts.days = Number(value)
       i += 1
+    } else if (arg === '--weekday' || arg === '--hour' || arg === '--minute') {
+      const value = argv[i + 1]
+      if (!value || value.startsWith('-')) throw new Error(`${arg} 需要一个整数`)
+      opts[arg.slice(2)] = Number(value)
+      i += 1
+    } else if (arg === '--proposals' || arg === '--proposal-file') {
+      const value = argv[i + 1]
+      if (!value || value.startsWith('-')) throw new Error(`${arg} 需要一个 JSON 文件路径`)
+      opts.proposalFile = value
+      i += 1
+    } else if (arg === '--id') {
+      const value = argv[i + 1]
+      if (!value || value.startsWith('-')) throw new Error('--id 需要一个提案 id')
+      opts.proposalId = value
+      i += 1
+    } else if (arg === '--source') {
+      const value = argv[i + 1]
+      if (!value || value.startsWith('-')) throw new Error('--source 需要 all、opencode 或 siyuan')
+      opts.source = value
+      i += 1
+    } else if (arg === '--job') {
+      const value = argv[i + 1]
+      if (!value || value.startsWith('-')) throw new Error('--job 需要 review 或 dashboard')
+      opts.job = value
+      i += 1
+    } else if (arg === '--summary' || arg === '--snapshot') {
+      const value = argv[i + 1]
+      if (!value || value.startsWith('-')) throw new Error(`${arg} 需要一个 JSON 文件路径`)
+      opts[arg.slice(2)] = value
+      i += 1
+    } else if (arg === '--probe') {
+      opts.probe = true
+    } else if (arg === '--tool-path' || arg === '--project-dir' || arg === '--principle-path') {
+      const value = argv[i + 1]
+      if (!value || value.startsWith('-')) throw new Error(`${arg} 需要一个思源 hpath`)
+      if (arg === '--tool-path') opts.toolPaths.push(value)
+      else if (arg === '--project-dir') opts.projectDirs.push(value)
+      else opts.principlePaths.push(value)
+      i += 1
     } else if (arg === '--conclusion') {
       const value = argv[i + 1]
       if (!value || value.startsWith('-')) throw new Error('--conclusion 需要一段结论文本')
       opts.conclusion = value
+      i += 1
+    } else if (arg === '--output' || arg === '-o') {
+      const value = argv[i + 1]
+      if (!value || value.startsWith('-')) throw new Error('--output 需要一个文件路径')
+      opts.output = value
       i += 1
     } else if (arg === '--profile' || arg === '-p') {
       const value = argv[i + 1]
@@ -206,7 +384,21 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
     return 0
   }
   if (opts.help || opts.command === 'help') {
-    stdout.write(`${version === '0.0.0' ? HELP_TEXT : `hunyi ${version}\n\n${HELP_TEXT}`}`)
+    let body = HELP_TEXT
+    if (opts.command === 'help' && opts.extra.length > 0) {
+      const first = opts.extra[0]
+      const second = opts.extra[1]
+      const specific = (second && COMMAND_HELP[`${first} ${second}`]) || COMMAND_HELP[first]
+      if (!specific) {
+        stderr.write(`hunyi: 没有 ${opts.extra.join(' ')} 的帮助；运行 hunyi help 查看命令列表。\n`)
+        return 2
+      }
+      body = specific
+    } else if (opts.help && opts.commandSet && COMMAND_HELP[opts.command]) {
+      body = COMMAND_HELP[opts.command]
+    }
+    stdout.write(`${version === '0.0.0' ? body : `hunyi ${version}\n\n${body}`}`)
+    if (!body.endsWith('\n')) stdout.write('\n')
     return 0
   }
 
@@ -219,7 +411,10 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
     ...(opts.hubUrl ? { hubUrl: opts.hubUrl } : {}),
   }
 
-  if (opts.command !== 'setup' && opts.command !== 'sync' && opts.extra.length > 0) {
+  const extraAllowed =
+    ['setup', 'sync', 'audit', 'schedule'].includes(opts.command) ||
+    (opts.command === 'upgrade' && opts.extra[0] === 'apply')
+  if (!extraAllowed && opts.extra.length > 0) {
     stderr.write(`hunyi: 多余参数：${opts.extra.join(' ')}\n运行 hunyi help 查看用法。\n`)
     return 2
   }
@@ -243,10 +438,36 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
     }
 
     if (opts.command === 'upgrade') {
+      if (opts.extra[0] === 'apply') {
+        if (opts.extra.length !== 2) {
+          stderr.write('hunyi: upgrade apply 需要一个提案文件路径\n运行 hunyi help upgrade 查看用法。\n')
+          return 2
+        }
+        if (opts.proposalFile) {
+          stderr.write('hunyi: upgrade apply 直接接收提案文件，不要再传 --proposals\n')
+          return 2
+        }
+        const result = await applyUpgradeProposals({
+          env,
+          stdout,
+          proposalFile: opts.extra[1],
+          ...(opts.proposalId ? { id: opts.proposalId } : {}),
+          ...(opts.dryRun ? { dryRun: true } : {}),
+          ...(opts.yes ? { yes: true } : {}),
+          ...(opts.hubUrl ? { hubUrl: opts.hubUrl } : {}),
+          ...(io.confirm ? { confirm: io.confirm } : {}),
+          ...(io.input ? { input: io.input } : {}),
+          ...(io.output ? { output: io.output } : {}),
+          ...(io.upgradeDeps ? { ...io.upgradeDeps } : {}),
+        })
+        return result.code ?? (result.ok ? 0 : 1)
+      }
       const result = await runUpgrade({
         env,
         stdout,
         ...(opts.days !== undefined ? { days: opts.days } : {}),
+        ...(opts.proposalFile ? { proposalFile: opts.proposalFile } : {}),
+        ...(opts.json ? { json: true } : {}),
         ...(opts.dryRun ? { dryRun: true } : {}),
         ...(opts.yes ? { yes: true } : {}),
         ...(opts.hubUrl ? { hubUrl: opts.hubUrl } : {}),
@@ -255,6 +476,62 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
         ...(io.output ? { output: io.output } : {}),
         ...(io.upgradeDeps ? { ...io.upgradeDeps } : {}),
       })
+      return result.code ?? (result.ok ? 0 : 1)
+    }
+
+    if (opts.command === 'dashboard') {
+      const result = await runDashboard({
+        env,
+        stdout,
+        ...(opts.output ? { output: opts.output } : {}),
+        ...(opts.summary ? { summaryFile: opts.summary } : {}),
+        ...(opts.snapshot ? { snapshot: opts.snapshot } : {}),
+        ...(opts.hubUrl ? { hubUrl: opts.hubUrl } : {}),
+        ...(io.dashboardDeps ? { ...io.dashboardDeps } : {}),
+      })
+      return result.code ?? (result.ok ? 0 : 1)
+    }
+
+    if (opts.command === 'audit') {
+      const action = opts.extra[0] || 'import'
+      if (action !== 'import' || opts.extra.length > 1) {
+        stderr.write('hunyi: audit 仅支持 import [--source all|opencode|siyuan] [--days <n>]\n')
+        return 2
+      }
+      const result = await runAuditImport({
+        env,
+        stdout,
+        ...(opts.days !== undefined ? { days: opts.days } : {}),
+        ...(opts.source ? { source: opts.source } : {}),
+      })
+      return result.code ?? (result.ok ? 0 : 1)
+    }
+
+    if (opts.command === 'schedule') {
+      const action = opts.extra[0] || 'status'
+      if (!['status', 'install', 'remove'].includes(action) || opts.extra.length > 1) {
+        stderr.write('hunyi: schedule 支持 status / install / remove\n运行 hunyi help schedule 查看用法。\n')
+        return 2
+      }
+      const scheduleOptions = {
+        env,
+        stdout,
+        ...(opts.job ? { job: opts.job } : {}),
+        ...(opts.weekday !== undefined ? { weekday: opts.weekday } : {}),
+        ...(opts.hour !== undefined ? { hour: opts.hour } : {}),
+        ...(opts.minute !== undefined ? { minute: opts.minute } : {}),
+        ...(opts.days !== undefined ? { days: opts.days } : {}),
+        ...(opts.dryRun ? { dryRun: true } : {}),
+        ...(opts.yes ? { yes: true } : {}),
+        ...(io.confirm ? { confirm: io.confirm } : {}),
+        ...(io.input ? { input: io.input } : {}),
+        ...(io.output ? { output: io.output } : {}),
+      }
+      const result = action === 'install'
+        ? await installSchedule(scheduleOptions)
+        : action === 'remove'
+          ? await removeSchedule(scheduleOptions)
+          : await statusSchedule(scheduleOptions)
       return result.code ?? (result.ok ? 0 : 1)
     }
 
@@ -272,6 +549,9 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
         env,
         stdout,
         ...(opts.only ? { only: opts.only } : {}),
+        ...(opts.toolPaths.length > 0 ? { toolSources: { toolRegistryPaths: opts.toolPaths } } : {}),
+        ...(opts.projectDirs.length > 0 ? { projectSources: { projectDirs: opts.projectDirs } } : {}),
+        ...(opts.principlePaths.length > 0 ? { principleSources: { principlePaths: opts.principlePaths } } : {}),
         ...(opts.dryRun ? { dryRun: true } : {}),
         ...(opts.yes ? { yes: true } : {}),
         ...(opts.hubUrl ? { hubUrl: opts.hubUrl } : {}),
@@ -342,6 +622,11 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
       return 2
     }
 
+    if (opts.probe) {
+      stdout.write(`${renderProbeCases()}\n`)
+      return 0
+    }
+
     const report = await runDoctor({
       env,
       profile,
@@ -368,14 +653,23 @@ export async function runCli(argv = process.argv.slice(2), io = {}) {
                 ? 'hunyi review'
                 : opts.command === 'upgrade'
                   ? 'hunyi upgrade'
-                  : 'hunyi doctor'
+                  : opts.command === 'dashboard'
+                    ? 'hunyi dashboard'
+                    : opts.command === 'audit'
+                      ? 'hunyi audit'
+                      : opts.command === 'schedule'
+                        ? 'hunyi schedule'
+                        : 'hunyi doctor'
     stderr.write(`${label} 执行失败：${error?.message || String(error)}\n`)
     if (
       error instanceof InstallError ||
       error instanceof InitError ||
       error instanceof AdapterError ||
       error instanceof SyncError ||
-      error instanceof ReviewError
+      error instanceof ReviewError ||
+      error instanceof DashboardError ||
+      error instanceof AuditImportError ||
+      error instanceof ScheduleError
     ) {
       return 1
     }

@@ -18,6 +18,7 @@ test('种子定义齐全、顺序从 core 开始且内容非空', () => {
     'hunyi/core',
     'hunyi/skills/personal-toolbox',
     'hunyi/skills/project-agenda',
+    'hunyi/skills/hunyi-upgrade',
     'hunyi/principles',
     'hunyi/tools',
     'hunyi/projects',
@@ -25,7 +26,7 @@ test('种子定义齐全、顺序从 core 开始且内容非空', () => {
     'hunyi/review',
   ])
   const seeds = loadSeeds()
-  assert.equal(seeds.length, 8)
+  assert.equal(seeds.length, 9)
   for (const seed of seeds) {
     assert.ok(seed.content.includes(seed.key))
     assert.ok(seed.room === 'core' || seed.room === 'technical')
@@ -55,7 +56,7 @@ test('inspectHunyiKeys 归一化旧 core 别名并规划只补缺失 key', async
   assert.equal(inspection.existing.get('hunyi/tools').length, 1)
   const plan = planSeedChanges(inspection, loadSeeds())
   assert.equal(plan.present.length, 2)
-  assert.equal(plan.missing.length, 6)
+  assert.equal(plan.missing.length, 7)
   assert.ok(!plan.missing.some((seed) => seed.key === 'hunyi/core'))
   assert.ok(!plan.missing.some((seed) => seed.key === 'hunyi/tools'))
 })
@@ -106,16 +107,17 @@ test('runInit 只写入缺失 key，保留已有数据并读回校验', async ()
   })
   assert.equal(result.ok, true)
   assert.equal(result.wrote, true)
-  assert.equal(result.added.length, 7)
-  assert.equal(hub.calls.add.length, 7)
+  assert.equal(result.added.length, 8)
+  assert.equal(hub.calls.add.length, 8)
   assert.ok(!hub.calls.add.some((args) => args.source_file === 'core'))
   assert.ok(hub.calls.add.some((args) => args.source_file === 'hunyi/skills/personal-toolbox'))
-  assert.equal(hub.drawers.length, 8)
+  assert.ok(hub.calls.add.some((args) => args.source_file === 'hunyi/skills/hunyi-upgrade'))
+  assert.equal(hub.drawers.length, 9)
   assert.match(out.text, /已存在的 hunyi key/)
   assert.match(out.text, /读回校验/)
   assert.ok(result.receipt && existsSync(result.receipt))
   const receipt = JSON.parse(readFileSync(result.receipt, 'utf8'))
-  assert.equal(receipt.added.length, 7)
+  assert.equal(receipt.added.length, 8)
 })
 
 test('runInit dry-run 和未确认时不写入任何数据', async () => {

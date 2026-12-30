@@ -375,8 +375,8 @@ exit 1
     assert.match(help.stdout, /hunyi upgrade/)
 
     const init = await expectOk(['init', '--yes'])
-    assert.match(init.stdout, /新增 7 个 key|完成：新增 7/)
-    assert.equal(mock.drawers.length, 8)
+    assert.match(init.stdout, /新增 8 个 key|完成：新增 8/)
+    assert.equal(mock.drawers.length, 9)
 
     const dryInit = await expectOk(['init', '--dry-run'])
     assert.match(dryInit.stdout, /全部 hunyi\/\* 种子 key 已存在/)
@@ -414,6 +414,53 @@ exit 1
     const dryUpgrade = await expectOk(['upgrade', '--dry-run', '--days', '30'])
     assert.match(dryUpgrade.stdout, /已是最新/)
 
+    const upgradeJson = await expectOk(['upgrade', '--json', '--days', '30'])
+    const evidence = JSON.parse(upgradeJson.stdout)
+    assert.equal(evidence.days, 30)
+    assert.equal(evidence.counts.projects, 2)
+    assert.ok(Array.isArray(evidence.proposals))
+
+    const proposalsFile = path.join(root, 'proposals.json')
+    writeFileSync(proposalsFile, JSON.stringify({
+      proposals: [{
+        id: 'e2e-apply',
+        source: 'e2e 证据',
+        finding: '补充原则条目',
+        proposal: '写入一条经确认的测试原则',
+        diff: 'hunyi/principles 新增一条',
+        risk: '低',
+        apply: {
+          key: 'hunyi/principles',
+          content: '# 浑仪 · 原则（hunyi/principles）\n\n## 条目\n\n### P-E2E · 测试原则\n- 原文：先验证再行动\n',
+        },
+      }],
+    }))
+    const applyDry = await expectOk(['upgrade', 'apply', proposalsFile, '--dry-run'])
+    assert.match(applyDry.stdout, /would-apply|差异：/)
+    const applyReal = await expectOk(['upgrade', 'apply', proposalsFile, '--yes'])
+    assert.match(applyReal.stdout, /已写入并读回校验：hunyi\/principles/)
+    const principlesDrawer = mock.drawers.find((d) => d.metadata?.source_file === 'hunyi/principles')
+    assert.match(principlesDrawer.content, /P-E2E · 测试原则/)
+
+    const auditImport = await expectOk(['audit', 'import', '--days', '30'])
+    assert.match(auditImport.stdout, /外部会话审计导入/)
+
+    const dashboardFile = path.join(root, 'dashboard.html')
+    const snapshotFile = path.join(root, 'snapshot.json')
+    const dashboard = await expectOk(['dashboard', '--output', dashboardFile, '--snapshot', snapshotFile])
+    assert.match(dashboard.stdout, /浑仪看板已生成/)
+    assert.match(dashboard.stdout, /看板加载时间/)
+    assert.ok(existsSync(dashboardFile))
+    assert.ok(existsSync(snapshotFile))
+    assert.match(readFileSync(dashboardFile, 'utf8'), /浑仪看板/)
+    assert.match(readFileSync(dashboardFile, 'utf8'), /E2E 项目一/)
+    const snapshot = JSON.parse(readFileSync(snapshotFile, 'utf8'))
+    assert.equal(snapshot.counts.projects, 2)
+    assert.equal(snapshot.counts.principles, 1)
+
+    const probe = await expectOk(['doctor', '--probe'])
+    assert.match(probe.stdout, /浑仪验证用例/)
+
     const setupOpenCode = await expectOk(['setup', 'opencode', '--yes'])
     assert.match(setupOpenCode.stdout, /已读回校验/)
     const ocConfig = JSON.parse(readFileSync(opencodeConfig, 'utf8'))
@@ -421,6 +468,9 @@ exit 1
     assert.equal(ocConfig.mcp.servers.mempalace.url, `${baseUrl}/mcp`)
     assert.ok(ocConfig.permissions.some((rule) => rule.action === 'mempalace_*' && rule.effect === 'ask'))
     assert.ok(readFileSync(opencodeAgents, 'utf8').includes('<!-- hunyi:begin -->'))
+    const opencodeCommand = path.join(opencodeDir, 'commands', 'hunyi.md')
+    assert.ok(existsSync(opencodeCommand))
+    assert.match(readFileSync(opencodeCommand, 'utf8'), /hunyi\/core/)
     const dryOpenCode = await expectOk(['setup', 'opencode', '--dry-run'])
     assert.match(dryOpenCode.stdout, /均已是最新/)
 
@@ -441,7 +491,10 @@ exit 1
     assert.equal(report.ok, true)
     assert.equal(report.adapters.find((a) => a.name === 'opencode').status, 'active')
     assert.equal(report.adapters.find((a) => a.name === 'siyuan').status, 'active')
+    assert.deepEqual(report.adapters.find((a) => a.name === 'opencode').capabilities, ['inject', 'mcp', 'gate', 'audit'])
+    assert.deepEqual(report.adapters.find((a) => a.name === 'siyuan').capabilities, ['inject', 'mcp', 'gate', 'audit'])
     assert.ok(report.checks.some((check) => check.id === 'opencode-gate' && check.status === 'ok'))
+    assert.ok(report.checks.some((check) => check.id === 'opencode-command' && check.status === 'ok'))
     assert.ok(report.checks.some((check) => check.id === 'siyuan-gate' && check.status === 'ok'))
   } finally {
     await new Promise((resolve) => mock.server.close(resolve))

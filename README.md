@@ -2,7 +2,7 @@
 
 浑仪是运行在本地多个 agent 之间的**规则与项目治理层**：以 **MemPalace 为唯一事实源（SSOT）**，以 **dsh 插件为主载体与总装配器**，其他 agent 通过薄适配器接入。
 
-> 当前状态：v0.1 开发中。已实现 `dsh-hunyi` 插件运行时（入口指针、MCP 装配、写门禁、本地审计）、`hunyi install`（从零一条命令安装）、`hunyi init`（只补缺失种子）、`hunyi setup opencode`（OpenCode 托管块适配）、`hunyi doctor` / `help`。
+> 当前状态：v0.1 已实现 `dsh-hunyi` 插件运行时（入口指针、MCP 装配、写门禁、本地审计）、`hunyi install` / `init` / `setup opencode` / `setup siyuan` / `sync siyuan` / `review` / `audit import` / `upgrade`（含 `--json`、`--proposals`、逐项确认 `apply`）/ `dashboard` / `schedule` / `doctor` / `help`。OpenCode 与思源智能体均具备 `inject + mcp + gate + audit`（审计为本机会话元数据按需导入，非实时钩子）。
 
 ## 快速开始
 
@@ -48,7 +48,7 @@ npm run test:e2e         # 只跑命令行端到端测试（mock hub + mock SiYu
 ./bin/hunyi init --dry-run  # 只预览
 ```
 
-种子写入的 key 固定为：`hunyi/core`、`hunyi/skills/personal-toolbox`、`hunyi/skills/project-agenda`、`hunyi/principles`、`hunyi/tools`、`hunyi/projects`、`hunyi/log`、`hunyi/review`。已有 key 一律跳过。
+种子写入的 key 固定为：`hunyi/core`、`hunyi/skills/personal-toolbox`、`hunyi/skills/project-agenda`、`hunyi/skills/hunyi-upgrade`、`hunyi/principles`、`hunyi/tools`、`hunyi/projects`、`hunyi/log`、`hunyi/review`。已有 key 一律跳过。
 
 ### 仅安装 dsh 插件（标准命令）
 
@@ -65,18 +65,19 @@ node bin/hunyi doctor --profile desktop
 
 ### OpenCode 托管块与写门禁
 
-OpenCode 适配维护两部分：
+OpenCode 适配维护三部分：
 
 - `~/.config/opencode/AGENTS.md` 中带标记的托管块（4 行入口指针），不覆盖文件其他内容
-- `~/.config/opencode/opencode.json`：缺失/不一致时补齐 `mcp.servers.mempalace`（remote，`http://127.0.0.1:8765/mcp`），并在 `permissions` 末尾追加 `mempalace_* → ask` 与只读工具 `allow`；保留其他配置字段（含其他 MCP 服务与密钥）
+- `~/.config/opencode/opencode.json` 或 `opencode.jsonc`：缺失/不一致时补齐 `mcp.servers.mempalace`（remote，`http://127.0.0.1:8765/mcp`），并在 `permissions` 末尾追加 `mempalace_* → ask` 与只读工具 `allow`；保留其他配置字段（含其他 MCP 服务与密钥）；JSONC 采用局部改写并保留注释（被改写字段内部的注释会规范化）
+- `~/.config/opencode/commands/hunyi.md`：带 `hunyi:managed` 标记的 `/hunyi` 斜杠命令入口（路由到 `hunyi/core` 与共享 skill，不复制规则正文）
 
 ```bash
-./bin/hunyi setup opencode --dry-run   # 预览托管块与写门禁规则
+./bin/hunyi setup opencode --dry-run   # 预览托管块、写门禁与斜杠命令
 ./bin/hunyi setup opencode             # 预览 → 确认 → 备份 → 写入 → 读回
-./bin/hunyi setup opencode --remove    # 移除托管块与受管 permissions 规则
+./bin/hunyi setup opencode --remove    # 移除托管块、受管 permissions 与斜杠命令
 ```
 
-写入前会备份原文件到 `$DSH_HOME/hunyi/state/backups/opencode/`。仅支持纯 JSON 配置自动改写（JSONC 不自动改，避免丢注释）；`--remove` 只移除本适配添加的 MCP（若原本就存在则保留）与受管 permissions。OpenCode 能力声明为 `inject` + `mcp` + `gate`（写门禁由 OpenCode permissions 提供；`audit` 暂无）。修改后重启 OpenCode 或新建会话生效。
+写入前会备份原文件到 `$DSH_HOME/hunyi/state/backups/opencode/`；`--remove` 只移除本适配添加的 MCP（若原本就存在则保留）与受管 permissions。OpenCode 能力声明为 `inject` + `mcp` + `gate` + `audit`（写门禁由 OpenCode permissions 提供；审计通过本地会话库元数据按需导入 `hunyi audit import`，非实时钩子）。修改后重启 OpenCode 或新建会话生效。
 
 ### 思源智能体适配
 
@@ -91,7 +92,7 @@ OpenCode 适配维护两部分：
 - `data/ai/AGENTS.md` 追加 4 行托管块，保留原有规则
 - `ai.mcp.servers` 登记/更新 `mempalace` HTTP MCP
 - `ai.agent.approvalPolicy`：按 hub `readOnlyHint` 设置只读工具 `allow`、写入工具 `confirm`，其他工具审批设置保留
-- 能力声明：`inject` + `mcp` + `gate`；`audit` 暂无
+- 能力声明：`inject` + `mcp` + `gate` + `audit`（审计通过思源本地会话目录元数据按需导入 `hunyi audit import`，非实时钩子）
 
 #### 从思源同步 tools / projects / principles
 
@@ -113,20 +114,54 @@ OpenCode 适配维护两部分：
 
 同步只替换带 `来源：思源` 的受管条目，手工维护的条目（如测试项目）保留；已人工校准的原则字段（可操作表述/偏离信号/复查点）与项目人工维护的状态/下一步/卡点/较新更新时间会在后续同步中保留（思源文档显式写出的下一步/卡点优先）。写入前备份到 `$DSH_HOME/hunyi/state/backups/sync-siyuan/`，写入后读回校验；不改动思源笔记本身。
 
+来源可用 CLI 覆盖（可重复）：`--tool-path <hpath>` / `--project-dir <hpath>` / `--principle-path <hpath>`；或在 `$DSH_HOME/hunyi/state/sync-sources.json` 配置：
+
+```json
+{
+  "toolRegistryPaths": ["/概念笔记(N)/工具/个人工具总管"],
+  "projectDirs": ["/项目"],
+  "principlePaths": ["/..." ]
+}
+```
+
 适配器工程经验已固化到 [docs/adapter-playbook.md](docs/adapter-playbook.md)。
 
-### 周回顾与升级提案
+### 审计、周回顾与升级
 
 ```bash
+./bin/hunyi audit import --days 30            # 导入 OpenCode/思源本地会话元数据（幂等，不读正文）
 ./bin/hunyi review --dry-run --days 7         # 预览最近 7 天审计摘要
 ./bin/hunyi review --days 7                   # 写入 hunyi/log 的周回顾摘要
 ./bin/hunyi review --days 7 --conclusion "本周结论..."  # 同时写入 hunyi/review
+./bin/hunyi upgrade --json --days 30          # 输出证据与确定性提案 JSON（只读）
 ./bin/hunyi upgrade --dry-run --days 30       # 预览证据驱动的升级提案
 ./bin/hunyi upgrade --days 30                 # 只把提案写入 hunyi/review
+./bin/hunyi upgrade --proposals proposals.json  # 合并 agent/LLM 结构化提案写入 review
+./bin/hunyi upgrade apply proposals.json --dry-run   # 预览逐项应用
+./bin/hunyi upgrade apply proposals.json --id <id>   # 逐项确认应用（白名单 key、备份、读回）
 ```
 
-- `review` 只读取本地 dsh 审计 JSONL（元数据）与 `hunyi/projects` 状态，不读取对话正文；周回顾结论仍可显式用 `--conclusion` 写入。
-- `upgrade` 只提案：每条提案带来源、发现、建议、差异预览、风险；确认后只写入 `hunyi/review` 的“升级提案”记录，不自动修改 `core` / `skills` / `principles` 或任何配置。
+- `audit import` 只读提取 OpenCode 本地 SQLite 与思源智能体会话中的 MemPalace 工具调用元数据（时间/工具名/读写类别/门禁映射/结果/耗时/目标 key），按 `entryId` 幂等追加到本地审计 JSONL；不导入参数、命令、结果文本或对话正文。`review` / `upgrade` 会尽力自动导入。
+- `review` 只读取本地 dsh 审计 JSONL（含导入的外部元数据）与 `hunyi/projects` 状态，不读取对话正文；周回顾结论仍可显式用 `--conclusion` 写入。
+- `upgrade` 只提案：每条提案带来源、发现、建议、差异预览、风险；确认后只写入 `hunyi/review` 的“升级提案”记录，不自动修改 `core` / `skills` / `principles` 或任何配置。`--proposals` 可合并 agent 生成的结构化提案（支持可选 `apply.key`/`apply.content`）；`upgrade apply` 对带 `apply` 的提案逐项确认应用，只允许白名单 `hunyi/*` key，写入前备份、写入后读回，并在 `hunyi/review` 追加应用记录。
+
+### 看板、定时任务与帮助
+
+```bash
+./bin/hunyi dashboard --snapshot state.json    # 生成看板 + 结构化状态快照
+./bin/hunyi dashboard --summary summary.json   # 带大模型总结渲染（显示 大模型总结 + 程序执行 耗时）
+./bin/hunyi schedule status                    # 查看 macOS LaunchAgent 定时任务
+./bin/hunyi schedule install --job review --dry-run   # 预览每周回顾定时任务（默认周日 20:00）
+./bin/hunyi schedule install --job review      # 安装并加载（每周自动运行 review --yes）
+./bin/hunyi schedule install --job dashboard --weekday 1 --hour 9
+./bin/hunyi schedule remove --job review
+./bin/hunyi help examples                      # 完整使用示例
+./bin/hunyi help review                        # 单命令用法
+./bin/hunyi doctor --probe                     # 可粘贴到新会话的验证用例
+```
+
+- 看板默认输出 `$DSH_HOME/hunyi/state/dashboard.html`；`summary.json` 支持 `summaryDurationMs`、`summary`、`highlights`、`focus`、`risks`、`model`，页面显示“看板加载时间 = 大模型总结 + 程序执行”。
+- 定时任务目前在 macOS 上使用 LaunchAgent；`review` 任务自动执行确定性审计摘要，不自动写周回顾结论。
 
 ## 使用方式
 
@@ -145,12 +180,20 @@ node bin/hunyi setup opencode --dry-run      # 预览 OpenCode 托管块与写�
 node bin/hunyi setup opencode                # 安装/更新 OpenCode 适配
 node bin/hunyi setup siyuan --dry-run        # 预览思源智能体适配
 node bin/hunyi setup siyuan                  # 安装/更新思源适配
-node bin/hunyi sync siyuan --dry-run         # 预览从思源识别 tools/projects
+node bin/hunyi sync siyuan --dry-run         # 预览从思源识别 tools/projects/principles
 node bin/hunyi sync siyuan                   # 同步识别结果到 MemPalace
+node bin/hunyi audit import --days 30        # 导入 OpenCode/思源会话元数据
 node bin/hunyi review --dry-run --days 7     # 预览周回顾摘要
 node bin/hunyi review --days 7               # 写入周回顾摘要
+node bin/hunyi upgrade --json --days 30      # 输出证据与提案 JSON
 node bin/hunyi upgrade --dry-run --days 30   # 预览升级提案
 node bin/hunyi upgrade --days 30             # 写入升级提案（只提案）
+node bin/hunyi upgrade --proposals p.json    # 合并外部结构化提案
+node bin/hunyi upgrade apply p.json --dry-run # 预览逐项应用提案
+node bin/hunyi dashboard                     # 生成 HTML 看板
+node bin/hunyi schedule status               # 查看定时任务（macOS）
+node bin/hunyi doctor --probe                # 输出新会话验证用例
+node bin/hunyi help examples                 # 查看完整使用示例
 node bin/hunyi doctor                        # 自检默认 hunyi profile
 node bin/hunyi doctor --profile desktop      # 自检桌面端 profile
 node bin/hunyi doctor --profile desktop --json
@@ -193,6 +236,7 @@ node bin/hunyi doctor --audit-dir <dir>       # 指定检查的审计目录
 | `更新项目` | 更新项目状态、下一步、卡点 |
 | `周回顾` | 汇总项目与日志，给出回顾建议 |
 | `给建议` | 基于进行中项目给建议 |
+| `浑仪升级` | 证据驱动的自我进化提案（只提案，应用需逐项确认） |
 
 验证入口指针是否生效，可以在新会话中直接说：
 
@@ -204,7 +248,7 @@ node bin/hunyi doctor --audit-dir <dir>       # 指定检查的审计目录
 
 写入门禁会自动生效：只读的 MemPalace 工具调用直接放行；非只读调用（写入、更新、删除等）会弹出确认，未确认不会执行。只读白名单来自 hub 的 `tools/list` 与 `readOnlyHint`；白名单不可用时按 fail-closed 处理。
 
-> 当前 v0.1 已具备：入口指针、MemPalace MCP 读取/写门禁、本地审计、`install`/`init`/`setup opencode`/`setup siyuan`/`sync siyuan`/`help`/`doctor`、8 个 `hunyi/*` 种子定义，以及 OpenCode 与思源智能体的托管块 + 原生权限写门禁适配。剩余为真实会话验收、token/拒绝路径实测与发布收尾。
+> 当前 v0.1 已具备：入口指针、MemPalace MCP 读取/写门禁、本地审计与外部会话元数据导入、`install`/`init`/`setup opencode`/`setup siyuan`/`sync siyuan`/`review`/`upgrade`/`dashboard`/`audit import`/`schedule`/`help`/`doctor`、9 个 `hunyi/*` 种子定义、OpenCode（含 JSONC 与 `/hunyi` 斜杠命令）与思源智能体的托管块 + 原生权限写门禁适配。真实会话写门禁拒绝路径与 token 增量仍待人工验收。
 
 ## 文档
 

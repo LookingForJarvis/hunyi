@@ -5,6 +5,7 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { importExternalAudit } from './audit-import.js'
 import { confirmAction } from './confirm.js'
 import { checkHubHealth, createHubClient } from './hub.js'
 import { parseToolJson, writeReceipt } from './init.js'
@@ -261,6 +262,20 @@ export async function runReview(options = {}) {
   const yes = Boolean(options.yes)
   const conclusion = typeof options.conclusion === 'string' ? options.conclusion.trim() : ''
 
+  let externalAudit = null
+  if (options.importExternal !== false) {
+    try {
+      externalAudit = await importExternalAudit({
+        env,
+        dshHome,
+        now,
+        days,
+        ...(options.auditImportOptions || {}),
+      })
+    } catch {
+      externalAudit = null
+    }
+  }
   const { entries, since, until } = collectAuditEntries({ dshHome, now, days })
   const stats = summarizeAudit(entries)
   const hub = hubUrls(env, options.hubUrl)
@@ -295,6 +310,9 @@ export async function runReview(options = {}) {
   }
 
   stdout.write(`浑仪周回顾（最近 ${days} 天：${formatLocalDate(since)} ~ ${formatLocalDate(until)}）\n`)
+  if (externalAudit && externalAudit.total > 0) {
+    stdout.write(`外部会话审计：opencode +${externalAudit.imported.opencode}，siyuan +${externalAudit.imported.siyuan}（仅元数据）\n`)
+  }
   stdout.write(`审计来源：本地 JSONL，${entries.length} 条记录\n`)
   stdout.write(`${formatAuditSummary(stats)}\n`)
   stdout.write(`项目状态：进行中 ${projects.counts['进行中']} / 完成 ${projects.counts['完成']} / 归档 ${projects.counts['归档']}（共 ${projects.total}）\n`)

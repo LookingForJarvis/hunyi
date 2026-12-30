@@ -2,9 +2,9 @@
 
 > 入口：[docs/README.md](README.md)
 
-## v0.1 显式触发
+## 显式触发
 
-v0.1 先用显式口令，不急着做隐式唤醒或斜杠命令：
+使用显式口令，不做隐式唤醒或实时监控；OpenCode 通过 `hunyi setup opencode` 安装的 `/hunyi` 斜杠命令做入口路由：
 
 | 口令 | 行为 | 读取范围 | 写入（均需确认） |
 | --- | --- | --- | --- |
@@ -12,7 +12,8 @@ v0.1 先用显式口令，不急着做隐式唤醒或斜杠命令：
 | 更新项目 | 更新状态、下一步、卡点；保留全生命周期记录 | `projects`、`principles`、相关 `log` | `projects` 更新 + 可选日志摘要 |
 | 周回顾 | 汇总本地审计、项目状态、待归位事项；提出该不该立项目 | 本地 JSONL、`projects`、`principles`、`tools`、`review` | `review` + 批量 `log` |
 | 给建议 | 只读进行中项目 + 最近日志，给流程/难点/聚焦建议 | 限定范围，不扫全库 | 默认不写；要写先确认 |
-| 浑仪帮助 | 列出能力与用法示例 | `core` + help 定义 | 不写 |
+| 浑仪帮助 | 列出能力与用法示例（`hunyi help examples`） | `core` + help 定义 | 不写 |
+| 浑仪升级 | 证据驱动改进提案；`upgrade apply` 逐项确认应用 | 审计元数据、`principles`、`projects`、`tools`、`log`、`review` | 提案写 `review`；应用白名单条目需逐项确认 |
 
 ## 共享 skill
 
@@ -21,7 +22,8 @@ v0.1 先用显式口令，不急着做隐式唤醒或斜杠命令：
 | `personal-toolbox` | 静态能力面：有哪些工具、怎么调、什么状态；本地软件、CLI、MCP、Skill、思源插件、在线服务、模型/API 统一并列 | 运行时 SSOT 为 `hunyi/tools`；思源工具表是素材与人类视图，v0.1 不自动回写 |
 | `project-agenda` | 动态项目与待办流：项目、任务、卡点、下一步、回顾；旧稿 `todo-palace` 作为历史别名 | 只管项目/事，不维护工具表；需要选工具时引用 `personal-toolbox` |
 | 回顾/建议/帮助 | 周回顾、限定范围给建议、man 风格示例 | 默认只读，写入需确认 |
-| `hunyi-upgrade` | 高阶自我进化：从日志、回顾、素材与公开技术资料提炼改进提案 | 只提案；确认后才写 MemPalace；不自动改规则/思源/配置 |
+| `hunyi-upgrade` | 高阶自我进化：从日志、回顾、素材与公开技术资料提炼改进提案；`--json` 证据 → `--proposals` 提案 → `apply` 逐项确认 | 默认只提案写 `hunyi/review`；应用限白名单 `hunyi/*` key，逐项确认、备份、读回；不自动改规则/思源/配置 |
+| 看板/定时（CLI） | `hunyi dashboard` 只读渲染 HTML（可配大模型总结与耗时）；`hunyi schedule` 用 macOS LaunchAgent 定时 review/dashboard | 不写回 MemPalace 语义数据；定时 review 只写确定性审计摘要，不自动写结论 |
 
 - 共享 skill 定义存放在 `hunyi/skills/<name>`，由各 agent 按需加载；插件与入口只留指针。
 - `personal-toolbox` 与 `project-agenda` 不合并：工具是静态能力面，项目/待办是动态流；合并会让查工具时加载待办流程、推进待办时加载工具表，互相稀释。
@@ -44,7 +46,7 @@ v0.1 先用显式口令，不急着做隐式唤醒或斜杠命令：
 
 ## 自我进化（`hunyi-upgrade`）
 
-- **输入**：本地审计与回顾摘要、项目/工具状态、思源中的思想方法素材、公开的最新技术资料（只取公开信息，不外发个人信息）。
-- **产出**：对原则、规则、工作流、项目跟踪方式的改进提案，必须带来源依据、差异预览与风险。
-- **写入**：只能先提案，经用户确认后写入 MemPalace；不自动修改规则，不自动改思源/配置。
+- **输入**：本地审计（dsh 实时 JSONL + OpenCode/思源本地会话元数据按需导入）与回顾摘要、项目/工具状态、思源中的思想方法素材、公开的最新技术资料（只取公开信息，不外发个人信息）。
+- **产出**：对原则、规则、工作流、项目跟踪方式的改进提案，必须带来源依据、差异预览与风险；agent 可用 `hunyi upgrade --json` 获取证据，生成结构化 proposals JSON 后交给 `hunyi upgrade --proposals <file>`。
+- **写入**：默认只把提案写入 `hunyi/review`；用户逐项确认后才用 `hunyi upgrade apply <file> --id <id>` 应用带 `apply.key/apply.content` 的提案（白名单 `hunyi/*` key，自动备份、读回并在 `hunyi/review` 追加应用记录）；不自动修改规则，不自动改思源/配置。
 - **边界**：浑仪先独立跑起来；更高层的编排/人格 agent 是未来平级客户端，不是浑仪上层，不合并立项。

@@ -445,7 +445,7 @@ export function inspectSiyuanAdapter(options = {}) {
         id: 'siyuan-gate',
         title: '思源智能体写门禁',
         status: 'ok',
-        message: `approvalPolicy 写门禁已配置：${confirmCount} 个工具 → confirm；${readOnlyCount} 个只读工具 → allow（来自 hub readOnlyHint）；audit 暂无`,
+        message: `approvalPolicy 写门禁已配置：${confirmCount} 个工具 → confirm；${readOnlyCount} 个只读工具 → allow（来自 hub readOnlyHint）；审计通过本地会话目录按需导入（非实时）`,
       }
     } else {
       gateStatus = 'drifted'
@@ -505,7 +505,7 @@ export function inspectSiyuanAdapter(options = {}) {
       id: 'siyuan-adapter',
       title: '思源智能体适配',
       status: 'ok',
-      message: `托管块已安装且与当前指针一致；MemPalace MCP 已配置（${server.url}）；写门禁 approvalPolicy 已配置；audit 暂无`,
+      message: `托管块已安装且与当前指针一致；MemPalace MCP 已配置（${server.url}）；写门禁 approvalPolicy 已配置；审计通过本地会话目录按需导入（非实时）`,
     }
   } else {
     status = 'partial'

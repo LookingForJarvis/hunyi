@@ -6,7 +6,7 @@
  * - 预览 → 确认 → 备份 → 写入 → 读回 → 回执；不修改思源笔记本身。
  */
 import { createHash } from 'node:crypto'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { confirmAction } from './confirm.js'
 import { checkHubHealth, createHubClient } from './hub.js'
@@ -32,6 +32,31 @@ export const SIYUAN_SYNC_SOURCES = Object.freeze({
     '/主题知识(K)/我的/个人素养与思维方法培养/笔记目录结构设计',
   ],
 })
+
+export function loadSyncSourcesConfig(options = {}) {
+  const dshHome = options.dshHome || resolveDshHome(options.env)
+  const file = path.join(hunyiStateDir(dshHome), 'sync-sources.json')
+  let fromFile = {}
+  if (existsSync(file)) {
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8'))
+      if (parsed && typeof parsed === 'object') fromFile = parsed
+    } catch {
+      throw new SyncError(`同步来源配置无法解析：${file}`)
+    }
+  }
+  const pick = (cliValues, fileKey, defaults) => {
+    if (Array.isArray(cliValues) && cliValues.length > 0) return cliValues
+    const fileValues = fromFile[fileKey]
+    if (Array.isArray(fileValues) && fileValues.length > 0) return fileValues.filter((v) => typeof v === 'string' && v.trim())
+    return defaults
+  }
+  return {
+    toolRegistryPaths: pick(options.toolPaths, 'toolRegistryPaths', SIYUAN_SYNC_SOURCES.toolRegistryPaths),
+    projectDirs: pick(options.projectDirs, 'projectDirs', SIYUAN_SYNC_SOURCES.projectDirs),
+    principlePaths: pick(options.principlePaths, 'principlePaths', SIYUAN_SYNC_SOURCES.principlePaths),
+  }
+}
 
 const TOOL_FIELDS = ['名称', '类别', '用途', '调用方式', '状态', '替代品', '链接', '初始化', '自检', '恢复', '备注']
 const PROJECT_FIELDS = ['名称', '状态', '立项理由', '下一步', '卡点', '最近更新']
@@ -583,19 +608,27 @@ export async function runSyncSiyuan(options = {}) {
   if (!['all', 'tools', 'projects', 'principles'].includes(only)) {
     throw new SyncError(`无效的 --only：${only}（可选 tools / projects / principles）`)
   }
+  if (!dshHome) throw new SyncError('缺少 DSH_HOME')
 
   const kernel = await findSiyuanKernel({ env, paths, fetchImpl })
   const siyuan = kernel.client
+  const configuredSources = loadSyncSourcesConfig({
+    env,
+    dshHome,
+    toolPaths: options.toolSources?.toolRegistryPaths,
+    projectDirs: options.projectSources?.projectDirs,
+    principlePaths: options.principleSources?.principlePaths,
+  })
 
   const toolResult = only === 'projects' || only === 'principles'
     ? null
-    : await readSiyuanTools(siyuan, { ...(options.toolSources || {}) })
+    : await readSiyuanTools(siyuan, { toolRegistryPaths: configuredSources.toolRegistryPaths, ...(options.toolSources || {}) })
   const projectResult = only === 'tools' || only === 'principles'
     ? null
-    : await readSiyuanProjects(siyuan, { ...(options.projectSources || {}) })
+    : await readSiyuanProjects(siyuan, { projectDirs: configuredSources.projectDirs, ...(options.projectSources || {}) })
   const principleResult = only === 'tools' || only === 'projects'
     ? null
-    : await readSiyuanPrinciples(siyuan, { ...(options.principleSources || {}) })
+    : await readSiyuanPrinciples(siyuan, { principlePaths: configuredSources.principlePaths, ...(options.principleSources || {}) })
 
   const hub = hubUrls(env, options.hubUrl)
   const health = await checkHubHealth({ healthUrl: hub.healthUrl, timeoutMs: 2000, fetchImpl })

@@ -11,12 +11,16 @@ import {
   END_MARKER,
   inspectManagedBlock,
   inspectOpenCodeAdapter,
+  inspectOpenCodeCommand,
   inspectOpenCodeGate,
   opencodePaths,
+  OPENCODE_COMMAND_MARKER,
   parseJsonc,
+  planOpenCodeCommand,
   planOpenCodeGateConfig,
   removeManagedBlock,
   renderManagedBlock,
+  renderOpenCodeCommand,
   runSetupOpenCode,
 } from '../dsh-hunyi/src/adapters.js'
 import { POINTER_TEXT } from '../dsh-hunyi/src/config.js'
@@ -209,14 +213,117 @@ test('planOpenCodeGateConfig 可补齐缺失的 MemPalace MCP，移除时保留�
   assert.ok(keep.nextConfig.mcp.servers.mempalace)
 })
 
-test('planOpenCodeGateConfig 拒绝改写含注释的 JSONC 配置', () => {
+test('planOpenCodeGateConfig 支持 JSONC 局部改写并保留注释与其他字段', () => {
   const { env, dshHome, paths } = makeEnv()
   const jsonc = path.join(paths.dir, 'opencode.jsonc')
   mkdirSync(paths.dir, { recursive: true })
-  writeFileSync(jsonc, '{\n // comment\n "permissions": []\n}\n')
+  const original = `{
+  // 顶部注释：保留
+  "theme": "dark", // 行尾注释
+  "permissions": [
+    // 用户自己的规则
+    { "action": "shell", "resource": "*", "effect": "allow" },
+  ],
+  /* 块注释 */
+  "mcp": {
+    "servers": {
+      "other": { "type": "remote", "url": "http://127.0.0.1:9999/mcp" },
+    },
+  },
+}
+`
+  writeFileSync(jsonc, original)
   const plan = planOpenCodeGateConfig({ env, paths, dshHome, readOnlyTools: READ_ONLY })
-  assert.equal(plan.ok, false)
-  assert.match(plan.error, /不是纯 JSON/)
+  assert.equal(plan.ok, true, plan.error)
+  assert.equal(plan.isJsonc, true)
+  assert.equal(plan.file, jsonc)
+  assert.equal(plan.changed, true)
+  assert.match(plan.nextContent, /\/\/ 顶部注释：保留/)
+  assert.match(plan.nextContent, /\/\/ 行尾注释/)
+  assert.match(plan.nextContent, /\/\* 块注释 \*\//)
+  assert.deepEqual(plan.nextConfig.permissions[0], { action: 'shell', resource: '*', effect: 'allow' })
+  const parsed = parseJsonc(plan.nextContent)
+  assert.deepEqual(parsed.permissions, plan.nextConfig.permissions)
+  assert.deepEqual(parsed.mcp.servers.other, { type: 'remote', url: 'http://127.0.0.1:9999/mcp' })
+  assert.equal(parsed.mcp.servers.mempalace.url, 'http://127.0.0.1:8765/mcp')
+  assert.equal(parsed.theme, 'dark')
+
+  // 写回 + 状态文件后再次规划应幂等
+  writeFileSync(jsonc, plan.nextContent)
+  const stateDir = path.join(dshHome, 'hunyi', 'state')
+  mkdirSync(stateDir, { recursive: true })
+  writeFileSync(path.join(stateDir, 'opencode-gate.json'), JSON.stringify({
+    configFile: jsonc,
+    serverName: 'mempalace',
+    managedRules: plan.rules,
+    addedMcpServer: true,
+    hadPermissionsField: true,
+  }))
+  const again = planOpenCodeGateConfig({ env, paths, dshHome, readOnlyTools: READ_ONLY })
+  assert.equal(again.ok, true, again.error)
+  assert.equal(again.changed, false)
+
+  // 移除受管规则与新增 MCP，保留注释、用户规则与 other
+  const removed = planOpenCodeGateConfig({ env, paths, dshHome, remove: true })
+  assert.equal(removed.ok, true, removed.error)
+  assert.equal(removed.changed, true)
+  const removedParsed = parseJsonc(removed.nextContent)
+  assert.deepEqual(removedParsed.permissions, [{ action: 'shell', resource: '*', effect: 'allow' }])
+  assert.equal(removedParsed.mcp.servers.mempalace, undefined)
+  assert.ok(removedParsed.mcp.servers.other)
+  assert.match(removed.nextContent, /\/\/ 顶部注释：保留/)
+  assert.match(removed.nextContent, /\/\* 块注释 \*\//)
+
+  // 没有 permissions 字段时新增，再移除后恢复无该字段
+  const jsonc2 = path.join(paths.dir, 'opencode.jsonc')
+  writeFileSync(jsonc2, '// 只有注释\n{\n  "mcp": { "servers": {} },\n}\n')
+  const addFresh = planOpenCodeGateConfig({ env, paths, dshHome, readOnlyTools: READ_ONLY })
+  assert.equal(addFresh.ok, true, addFresh.error)
+  assert.match(addFresh.nextContent, /\/\/ 只有注释/)
+  assert.equal(parseJsonc(addFresh.nextContent).permissions.length, 4)
+  writeFileSync(jsonc2, addFresh.nextContent)
+  writeFileSync(path.join(stateDir, 'opencode-gate.json'), JSON.stringify({
+    configFile: jsonc2,
+    serverName: 'mempalace',
+    managedRules: addFresh.rules,
+    addedMcpServer: false,
+    hadPermissionsField: false,
+  }))
+  const removeFresh = planOpenCodeGateConfig({ env, paths, dshHome, remove: true })
+  assert.equal(removeFresh.ok, true, removeFresh.error)
+  assert.equal(parseJsonc(removeFresh.nextContent).permissions, undefined)
+  assert.match(removeFresh.nextContent, /\/\/ 只有注释/)
+})
+
+test('planOpenCodeCommand 管理 /hunyi 斜杠命令并保护非托管文件', () => {
+  const { paths } = makeEnv()
+  assert.equal(inspectOpenCodeCommand(paths).status, 'absent')
+  const add = planOpenCodeCommand({ paths })
+  assert.equal(add.ok, true)
+  assert.equal(add.action, 'add')
+  assert.equal(add.changed, true)
+  mkdirSync(paths.dir, { recursive: true })
+  mkdirSync(paths.commandsDir, { recursive: true })
+  writeFileSync(paths.commandFile, add.content)
+  assert.equal(inspectOpenCodeCommand(paths).status, 'managed')
+  assert.match(renderOpenCodeCommand(), /\$ARGUMENTS/)
+  assert.match(renderOpenCodeCommand(), /hunyi\/core/)
+  assert.ok(add.content.includes(OPENCODE_COMMAND_MARKER))
+  assert.equal(planOpenCodeCommand({ paths }).changed, false)
+
+  const removed = planOpenCodeCommand({ paths, remove: true })
+  assert.equal(removed.action, 'remove')
+  assert.equal(removed.changed, true)
+
+  writeFileSync(paths.commandFile, '# 用户自己的 hunyi 命令\n')
+  assert.equal(inspectOpenCodeCommand(paths).status, 'unmanaged')
+  const conflict = planOpenCodeCommand({ paths })
+  assert.equal(conflict.ok, false)
+  assert.match(conflict.error, /非托管/)
+  const skip = planOpenCodeCommand({ paths, remove: true })
+  assert.equal(skip.changed, false)
+  assert.equal(skip.action, 'skip-unmanaged')
+  assert.match(skip.warning, /保留非托管/)
 })
 
 test('inspectOpenCodeGate 覆盖未配置、已配置、漂移与 hub 不可用', () => {
@@ -268,6 +375,16 @@ test('inspectOpenCodeAdapter 覆盖未安装、已就绪、漂移与标记异常
   assert.equal(active.check.status, 'ok')
   assert.equal(active.gate.status, 'active')
   assert.equal(active.gateCheck.status, 'ok')
+  assert.equal(active.command.status, 'absent')
+  assert.equal(active.commandCheck.status, 'warn')
+
+  // 安装斜杠命令后 commandCheck 为 ok
+  const commandPlan = planOpenCodeCommand({ paths })
+  mkdirSync(paths.commandsDir, { recursive: true })
+  writeFileSync(paths.commandFile, commandPlan.content)
+  const withCommand = inspectOpenCodeAdapter({ env, dshHome, readOnlyTools: READ_ONLY })
+  assert.equal(withCommand.command.status, 'managed')
+  assert.equal(withCommand.commandCheck.status, 'ok')
 
   // 只缺写门禁时状态为 partial
   writeFileSync(paths.configJson, JSON.stringify({
@@ -360,6 +477,11 @@ test('runSetupOpenCode 预览、确认、备份、写入托管块与写门禁、
   assert.equal(receipt.gateChanged, true)
   assert.equal(receipt.readOnlyAllowCount, 3)
   assert.equal(receipt.mcpConfigured, true)
+  assert.equal(receipt.commandChanged, true)
+  assert.equal(receipt.commandAction, 'add')
+  assert.ok(existsSync(paths.commandFile))
+  assert.equal(inspectOpenCodeCommand(paths).status, 'managed')
+  assert.ok(readFileSync(paths.commandFile, 'utf8').includes(OPENCODE_COMMAND_MARKER))
 
   const idempotent = await runSetupOpenCode({
     env,
@@ -381,6 +503,7 @@ test('runSetupOpenCode 预览、确认、备份、写入托管块与写门禁、
   assert.equal(removed.ok, true)
   assert.equal(readFileSync(paths.agents, 'utf8'), originalAgents)
   assert.equal(readFileSync(paths.configJson, 'utf8'), originalConfig)
+  assert.equal(existsSync(paths.commandFile), false)
 })
 
 test('renderManagedBlock 指针不超过 5 行', () => {
