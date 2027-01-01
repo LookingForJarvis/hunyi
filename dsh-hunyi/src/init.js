@@ -259,13 +259,7 @@ export async function runInit(options = {}) {
   const stdout = options.stdout || process.stdout
   const fetchImpl = options.fetchImpl || globalThis.fetch
   const dshHome = options.dshHome || resolveDshHome(env)
-  const { base, mcpUrl, healthUrl } = options.hubUrl
-    ? {
-        base: String(options.hubUrl).replace(/\/+$/, ''),
-        mcpUrl: `${String(options.hubUrl).replace(/\/+$/, '')}/mcp`,
-        healthUrl: `${String(options.hubUrl).replace(/\/+$/, '')}/healthz`,
-      }
-    : hubUrls(env)
+  const { base, mcpUrl, healthUrl } = hubUrls(env, options.hubUrl)
 
   const health = await checkHubHealth({
     healthUrl,
@@ -283,6 +277,7 @@ export async function runInit(options = {}) {
     healthUrl,
     timeoutMs: options.writeTimeoutMs ?? 600000,
     fetchImpl,
+    env,
   })
 
   const writers = options.writerInspection || inspectMemPalaceWriters({ env })

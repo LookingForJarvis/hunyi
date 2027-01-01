@@ -8,11 +8,12 @@ import {
   buildSiyuanGateOverrides,
   inspectSiyuanAdapter,
   planSiyuanServer,
+  readSiyuanState,
   runSetupSiyuan,
   siyuanPaths,
 } from '../dsh-hunyi/src/siyuan.js'
 import { POINTER_TEXT } from '../dsh-hunyi/src/config.js'
-import { sink } from './helpers/mock-hub.mjs'
+import { createPolicyHubFetch, sink } from './helpers/mock-hub.mjs'
 
 const READ_ONLY = ['mempalace_status', 'mempalace_search']
 const ALL_TOOLS = ['mempalace_status', 'mempalace_search', 'mempalace_update_drawer', 'mempalace_add_drawer']
@@ -233,7 +234,7 @@ test('runSetupSiyuan 预览/取消/确认/备份/写入/幂等/移除', async ()
   assert.equal(server.type, 'http')
   assert.equal(server.url, 'http://127.0.0.1:8765/mcp')
   assert.equal(server.enabled, true)
-  assert.equal(server.trustToolAnnotations, true)
+  assert.equal(server.trustToolAnnotations, false)
   assert.equal(server.id, 'server-test-id')
 
   const overrides = conf.ai.agent.approvalPolicy.overrides
@@ -463,7 +464,7 @@ test('runSetupSiyuan 保留用户手工配置的 MemPalace 审批覆盖', async 
     enabled: true,
     type: 'http',
     url: 'http://127.0.0.1:8765/mcp',
-    trustToolAnnotations: true,
+    trustToolAnnotations: false,
   })
   conf.ai.agent.approvalPolicy.overrides['mcp/backend/server-test-id/mempalace_search'] = {
     default: 'confirm',
@@ -495,4 +496,130 @@ test('runSetupSiyuan 保留用户手工配置的 MemPalace 审批覆盖', async 
   assert.equal(overrides['mcp/backend/server-test-id/mempalace_search'].default, 'confirm')
   assert.equal(overrides['mcp/backend/server-test-id/mempalace_status'].default, 'allow')
   assert.equal(overrides['mcp/backend/server-test-id/mempalace_update_drawer'].default, 'confirm')
+})
+
+test('runSetupSiyuan 状态文件写入失败时进入事务回执并保留恢复信息', async () => {
+  const fx = createSiyuanFixture()
+  const paths = siyuanPaths(fx.env)
+  const stateDir = path.join(fx.dshHome, 'hunyi', 'state')
+  const stateTarget = path.join(stateDir, 'siyuan-adapter.json')
+  mkdirSync(stateDir, { recursive: true })
+  // 用同名目录让原子写入状态文件失败（EISDIR），模拟磁盘/权限异常。
+  mkdirSync(stateTarget)
+  const now = new Date('2026-12-31T00:00:00.000Z')
+  let error = null
+  try {
+    await runSetupSiyuan({
+      env: fx.env,
+      dshHome: fx.dshHome,
+      paths,
+      fetchImpl: fx.fetchImpl,
+      readOnlyTools: READ_ONLY,
+      yes: true,
+      stdout: sink(),
+      now,
+    })
+  } catch (caught) {
+    error = caught
+  }
+  assert.ok(error, '应当抛出 AdapterError')
+  assert.match(error.message, /状态文件写入失败/)
+  assert.match(error.message, /失败回执/)
+
+  const receiptsDir = path.join(stateDir, 'receipts')
+  const names = readdirSync(receiptsDir)
+  const failedName = names.find((name) => name.startsWith('siyuan-setup-failed-'))
+  assert.ok(failedName)
+  const receipt = JSON.parse(readFileSync(path.join(receiptsDir, failedName), 'utf8'))
+  assert.equal(receipt.kind, 'siyuan-setup')
+  assert.equal(receipt.status, 'failed')
+  assert.equal(receipt.stateFile, stateTarget)
+  assert.ok(receipt.actions.some((item) => item.id === 'siyuan-mcp'))
+  assert.ok(receipt.actions.some((item) => item.id === 'siyuan-gate'))
+  assert.ok(receipt.actions.some((item) => item.id === 'siyuan-pointer'))
+  assert.ok(receipt.backups.length >= 1)
+  assert.ok(receipt.backups.every((file) => existsSync(file)))
+  assert.match(receipt.error, /状态文件写入失败/)
+  // 失败前已经写入的配置保留，失败回执可用于恢复/重跑。
+  const server = fx.getConf().ai.mcp.servers.find((item) => item.name === 'mempalace')
+  assert.ok(server)
+})
+
+const POLICY_HUB_TOOLS = [
+  { name: 'mempalace_status', annotations: { readOnlyHint: true } },
+  { name: 'mempalace_search', annotations: { readOnlyHint: true } },
+  { name: 'mempalace_update_drawer', annotations: { readOnlyHint: false } },
+  { name: 'mempalace_add_drawer', annotations: { readOnlyHint: false } },
+]
+
+test('H-04 runSetupSiyuan 确认后 hub 工具策略变化时中止写入旧权限', async () => {
+  const fx = createSiyuanFixture()
+  fx.setTools(ALL_TOOLS)
+  const paths = siyuanPaths(fx.env)
+  const hub = createPolicyHubFetch(POLICY_HUB_TOOLS)
+  await assert.rejects(
+    () => runSetupSiyuan({
+      env: fx.env,
+      dshHome: fx.dshHome,
+      paths,
+      fetchImpl: fx.fetchImpl,
+      hubFetchImpl: hub.fetchImpl,
+      stdout: sink(),
+      confirm: async () => {
+        hub.setTools(POLICY_HUB_TOOLS.map((tool) => (
+          tool.name === 'mempalace_status'
+            ? { ...tool, annotations: { readOnlyHint: false } }
+            : tool
+        )))
+        return true
+      },
+    }),
+    /hub 工具策略在确认期间发生变化/,
+  )
+  assert.equal(hub.calls.list, 2)
+  assert.equal(fx.getConf().ai.mcp.servers.length, 0)
+  assert.equal(readFileSync(fx.agentsFile, 'utf8'), fx.originalAgents)
+  assert.equal(existsSync(path.join(fx.dshHome, 'hunyi', 'state', 'siyuan-adapter.json')), false)
+})
+
+test('H-04 思源写门禁记录策略指纹，工具策略变化后报告 stale', async () => {
+  const fx = createSiyuanFixture()
+  fx.setTools(ALL_TOOLS)
+  const paths = siyuanPaths(fx.env)
+  const hub = createPolicyHubFetch(POLICY_HUB_TOOLS)
+  const applied = await runSetupSiyuan({
+    env: fx.env,
+    dshHome: fx.dshHome,
+    paths,
+    fetchImpl: fx.fetchImpl,
+    hubFetchImpl: hub.fetchImpl,
+    yes: true,
+    stdout: sink(),
+    now: new Date('2026-12-31T00:00:00.000Z'),
+  })
+  assert.equal(applied.ok, true)
+  assert.match(applied.policyFingerprint, /^[0-9a-f]{12}$/)
+  const state = readSiyuanState(fx.dshHome)
+  assert.equal(state.policyFingerprint, applied.policyFingerprint)
+  const readOnlyTools = ['mempalace_search', 'mempalace_status']
+  const active = inspectSiyuanAdapter({
+    env: fx.env,
+    dshHome: fx.dshHome,
+    paths,
+    readOnlyTools,
+    hubTools: ALL_TOOLS,
+    policyFingerprint: applied.policyFingerprint,
+  })
+  assert.equal(active.gate.status, 'active')
+  const stale = inspectSiyuanAdapter({
+    env: fx.env,
+    dshHome: fx.dshHome,
+    paths,
+    readOnlyTools,
+    hubTools: ALL_TOOLS,
+    policyFingerprint: '000000000000',
+  })
+  assert.equal(stale.gate.status, 'stale')
+  assert.match(stale.gateCheck.message, /策略已过期/)
+  assert.equal(stale.status, 'partial')
 })

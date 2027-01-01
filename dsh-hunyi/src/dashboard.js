@@ -314,9 +314,9 @@ export async function runDashboard(options = {}) {
     }
   }
   const hub = hubUrls(env, options.hubUrl)
-  const health = await checkHubHealth({ healthUrl: hub.healthUrl, timeoutMs: 2000, fetchImpl })
+  const health = await checkHubHealth({ healthUrl: hub.healthUrl, timeoutMs: 2000, fetchImpl, env })
   if (!health.ok) throw new DashboardError(`MemPalace hub 不可用（${hub.healthUrl}）：${health.error}`)
-  const client = createHubClient({ mcpUrl: hub.mcpUrl, healthUrl: hub.healthUrl, timeoutMs: 30000, fetchImpl })
+  const client = createHubClient({ mcpUrl: hub.mcpUrl, healthUrl: hub.healthUrl, timeoutMs: 30000, fetchImpl, env })
 
   const data = {}
   for (const key of ['core', 'tools', 'projects', 'principles', 'log', 'review']) {

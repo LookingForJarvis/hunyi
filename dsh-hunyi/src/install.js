@@ -26,6 +26,7 @@ import { fileURLToPath } from 'node:url'
 import { confirmAction } from './confirm.js'
 import { formatDoctorReport, runDoctor } from './doctor.js'
 import { checkHubHealth, createHubClient } from './hub.js'
+import { isLoopbackHostname } from './hub-policy.js'
 import { inspectHunyiKeys, planSeedChanges, runSeedStage, writeReceipt } from './init.js'
 import {
   findDshCli,
@@ -168,7 +169,10 @@ export function parseLocalHubUrl(baseUrl) {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
     throw new InstallError(`hub 地址必须是 http(s)：${baseUrl}`)
   }
-  if (!['127.0.0.1', 'localhost', '::1', '[::1]'].includes(url.hostname)) {
+  if (url.username || url.password) {
+    throw new InstallError('hub 地址不能内嵌凭据；请使用认证令牌')
+  }
+  if (!isLoopbackHostname(url.hostname)) {
     throw new InstallError(`hunyi install 只支持本机 loopback hub（当前：${url.hostname}）`)
   }
   const host = url.hostname === 'localhost' ? '127.0.0.1' : url.hostname.replace(/^\[|\]$/g, '')
@@ -268,11 +272,11 @@ export function findExistingHubPlist(env = process.env) {
   return null
 }
 
-export async function waitForHealth({ healthUrl, timeoutMs = 45000, intervalMs = 400, fetchImpl = globalThis.fetch }) {
+export async function waitForHealth({ healthUrl, timeoutMs = 45000, intervalMs = 400, fetchImpl = globalThis.fetch, env = process.env }) {
   const deadline = Date.now() + timeoutMs
   let last = { ok: false, error: '尚未检查' }
   while (Date.now() < deadline) {
-    last = await checkHubHealth({ healthUrl, timeoutMs: 1200, fetchImpl })
+    last = await checkHubHealth({ healthUrl, timeoutMs: 1200, fetchImpl, env })
     if (last.ok) return last
     await new Promise((resolve) => setTimeout(resolve, intervalMs))
   }
@@ -340,7 +344,7 @@ export async function preflightInstall(options = {}) {
     : findMemPalaceCli(env)
   const uvCli = options.uvCli !== undefined ? options.uvCli : findUv(env)
   const brewCli = options.brewCli !== undefined ? options.brewCli : findBrew(env)
-  const health = await checkHubHealth({ healthUrl: hub.healthUrl, timeoutMs: 1500, fetchImpl })
+  const health = await checkHubHealth({ healthUrl: hub.healthUrl, timeoutMs: 1500, fetchImpl, env })
 
   const errors = []
   if (!dshCli) {
@@ -363,6 +367,7 @@ export async function preflightInstall(options = {}) {
         healthUrl: hub.healthUrl,
         timeoutMs: options.readTimeoutMs ?? 8000,
         fetchImpl,
+        env,
       })
       const inspection = await inspectHunyiKeys(client)
       seedPlan = planSeedChanges(inspection, loadSeeds())
@@ -610,7 +615,7 @@ export async function runInstall(options = {}) {
   }
 
   if (!hubHealthy) {
-    const recheck = await checkHubHealth({ healthUrl: plan.hub.healthUrl, timeoutMs: 1200, fetchImpl })
+    const recheck = await checkHubHealth({ healthUrl: plan.hub.healthUrl, timeoutMs: 1200, fetchImpl, env })
     if (recheck.ok) {
       hubHealthy = true
     } else {
@@ -622,6 +627,7 @@ export async function runInstall(options = {}) {
             healthUrl: plan.hub.healthUrl,
             timeoutMs: options.hubWaitMs ?? 45000,
             fetchImpl,
+            env,
           })
       if (!waitResult.ok) {
         const logFile = path.join(resolveHome(env), '.mempalace', 'logs', 'hub.err.log')
@@ -668,6 +674,7 @@ export async function runInstall(options = {}) {
     healthUrl: plan.hub.healthUrl,
     timeoutMs: options.writeTimeoutMs ?? 600000,
     fetchImpl,
+    env,
   })
 
   const seedStage = await runSeedStage({

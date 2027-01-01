@@ -227,3 +227,92 @@ test('未产生 result 时 tracker 不会影响后续调用', async () => {
   assert.equal(gate.trackerSize, 0)
   assert.equal(entries.length, 1)
 })
+
+test('H-07 tracker 超时条目清理时补写 incomplete 审计、告警并计数', async () => {
+  let clock = 1000
+  const entries = []
+  const warnings = []
+  const gate = createGate({
+    prefix: 'mcp__mempalace__',
+    whitelist: {
+      async classify() {
+        return { readOnly: true, policy: 'readonly', version: 'v1' }
+      },
+    },
+    audit: { append(entry) { entries.push(entry) } },
+    logger: { warn: (message) => warnings.push(message), error: () => {} },
+    now: () => clock,
+    trackerTtlMs: 100,
+    trackerMax: 10,
+  })
+  const exec = {
+    callId: 'ttl-1',
+    name: 'mcp__mempalace__mempalace_search',
+    arguments: { wing: 'wing_hunyi' },
+    agent: { id: 'session-ttl' },
+  }
+  await gate.preExecute(exec, async () => ({ kind: 'allow' }))
+  assert.equal(gate.trackerSize, 1)
+
+  clock = 1300
+  const next = { callId: 'ttl-2', name: 'mcp__mempalace__mempalace_search', arguments: {} }
+  await gate.preExecute(next, async () => ({ kind: 'allow' }))
+
+  assert.equal(entries.length, 1)
+  const incomplete = entries[0]
+  assert.equal(incomplete.result, 'incomplete')
+  assert.equal(incomplete.incomplete, true)
+  assert.equal(incomplete.errorCode, 'TRACKER_EXPIRED')
+  assert.equal(incomplete.tool, 'mcp__mempalace__mempalace_search')
+  assert.equal(incomplete.session, 'session-ttl')
+  assert.equal(incomplete.kind, 'read')
+  assert.equal(incomplete.gate, 'allow')
+  assert.equal(incomplete.target, 'wing:wing_hunyi')
+  assert.ok(incomplete.durationMs >= 300)
+  assert.equal(gate.trackerDropped, 1)
+  assert.deepEqual(gate.trackerStats, { droppedExpired: 1, evictedOverflow: 0, incompleteEmitted: 1 })
+  assert.ok(warnings.some((message) => /超时未完成调用/.test(message) && /incomplete/.test(message)))
+  // 已清理的 tracker 不再接受迟到的结果，不会重复审计。
+  gate.observeResult(exec, { isError: false })
+  assert.equal(entries.length, 1)
+})
+
+test('H-07 tracker 容量溢出时淘汰最旧调用且不超过上限，并补写 incomplete 审计', async () => {
+  let clock = 1000
+  const entries = []
+  const warnings = []
+  const gate = createGate({
+    prefix: 'mcp__mempalace__',
+    whitelist: {
+      async classify() {
+        return { readOnly: false, policy: 'write', version: 'v1' }
+      },
+    },
+    audit: { append(entry) { entries.push(entry) } },
+    logger: { warn: (message) => warnings.push(message), error: () => {} },
+    approvalAvailable: false,
+    now: () => clock,
+    trackerTtlMs: 100000,
+    trackerMax: 2,
+  })
+  const makeExec = (id) => ({
+    callId: id,
+    name: 'mcp__mempalace__mempalace_update_drawer',
+    arguments: {},
+    agent: { id: 'session-max' },
+  })
+  for (const id of ['max-1', 'max-2', 'max-3']) {
+    clock += 10
+    await gate.preExecute(makeExec(id), async () => ({ kind: 'allow' }))
+    assert.ok(gate.trackerSize <= 2)
+  }
+  assert.equal(entries.length, 1)
+  assert.equal(entries[0].result, 'incomplete')
+  assert.equal(entries[0].incomplete, true)
+  assert.equal(entries[0].errorCode, 'TRACKER_EVICTED')
+  assert.equal(entries[0].gate, 'deny')
+  assert.equal(gate.trackerDropped, 1)
+  assert.deepEqual(gate.trackerStats, { droppedExpired: 0, evictedOverflow: 1, incompleteEmitted: 1 })
+  assert.ok(warnings.some((message) => /容量溢出/.test(message) && /incomplete/.test(message)))
+  assert.equal(gate.trackerSize, 2)
+})

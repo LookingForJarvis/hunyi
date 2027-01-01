@@ -23,6 +23,7 @@ export const ALLOWED_ENTRY_KEYS = new Set([
   'whitelistVersion',
   'entryId',
   'imported',
+  'incomplete',
 ])
 
 export function sanitizeAuditEntry(entry) {
@@ -41,6 +42,7 @@ export function sanitizeAuditEntry(entry) {
     return null
   }
   if (out.imported !== undefined && typeof out.imported !== 'boolean') return null
+  if (out.incomplete !== undefined && typeof out.incomplete !== 'boolean') return null
   return out
 }
 
@@ -88,6 +90,7 @@ export function buildAuditEntry(exec, result, state, options = {}) {
   }
   if (state.target) entry.target = state.target
   if (state.whitelistVersion) entry.whitelistVersion = state.whitelistVersion
+  if (state.incomplete === true) entry.incomplete = true
   return entry
 }
 

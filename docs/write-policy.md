@@ -39,11 +39,15 @@
 ## dsh 写门禁要点
 
 - 监听 `tools/pre-execute` waterfall，匹配 `mcp__mempalace__*`。
-- 只读白名单从 hub 实际工具清单生成，不手写死名单；`load_tools` 视为只读。
+- 只读白名单从 hub 实际工具清单生成，不手写死名单；`load_tools` 视为只读。注解只是提示而非授权事实：同名工具注解冲突时整份白名单拒绝更新（`WHITELIST_CONFLICT`），注解缺失或未声明 `readOnlyHint: true` 的工具归入写入；关键写工具按名称动词静态强制归 write，且与只读集合不重叠；分类时写入集合优先于只读集合。
+- 刷新失败保留 last-known-good 缓存；从未加载成功或超过最大 stale 时间后 fail-closed（未知写入处理），由审批通道决定是否放行。
+- Hub 信任边界：默认只允许本机 loopback；远程 Hub 必须显式启用（`hub.allowRemote` / `HUNYI_ALLOW_REMOTE_HUB=1`）、使用 HTTPS 并提供认证令牌（`hub.token` / `HUNYI_HUB_TOKEN`）。健康检查校验 `healthz` 内容，并通过 MCP `initialize` 验证 `serverInfo.name`（`mempalace`）；后续 MCP 请求携带协商后的 `MCP-Protocol-Version`。
+- 适配器静态权限（OpenCode permissions / 思源 approvalPolicy）由 hub 工具策略生成；setup 确认后、写入前重读策略并比对指纹，变化即中止；策略指纹写入适配器状态，`doctor` 发现指纹不一致时报告 `stale`。
 - 白名单之外的调用返回 `{ kind: 'ask', reason }`，并说明工具名与写入对象。
 - 未识别的新工具默认 `ask`；没有审批服务时应拒绝（`createGate` 支持 `approvalAvailable: false` 时直接 `deny`；dsh 桌面端由宿主审批通道把 `ask` 转为拒绝，真实拒绝路径待人工验收）；需要不可绕过的同步拒绝时使用 `ctx.tools.guard()`。
 - 同一批写入尽量合并为一次确认，减少弹窗；不因 `ask` 自动重试或跳过确认。
-- 白名单加载失败时写操作 fail-closed，只读操作不受影响。
+- 白名单加载失败或从未成功加载时，除 `load_tools` 外全部按 fail-closed 处理（未知写入）；`load_tools` 始终只读。
+- 调用追踪状态过期或超过容量上限被清理时，补写 `result: incomplete` 审计（`TRACKER_EXPIRED` / `TRACKER_EVICTED`）并告警，不静默丢弃未完成写操作。
 
 ## 本地审计
 
@@ -52,6 +56,7 @@
 - 通过 `tools/result` 做不可变的最终观察，记录成功/失败/被拒。
 - 日志写失败要显式报错并进入 `doctor` 告警，不静默吞掉：写入 `$DSH_HOME/hunyi/state/audit-error.json` marker，下一次成功写入自动清除；`doctor` 检查 marker、当月文件可写性与最后一条是否含非元数据字段。
 - 本地审计目录解析优先级：显式 `--audit-dir` > 环境变量 `HUNYI_AUDIT_DIR` > 插件配置 `audit.dir` > 默认 `$DSH_HOME/hunyi/logs`；`review` / `upgrade` / `audit import` / `doctor` 共用同一解析逻辑。
+- 外部会话元数据导入（`audit import`）在跨进程文件锁内重读已有 `entryId`、去重并追加，锁释放/过期清理校验 inode，避免并发重复记录；`review` 摘要统计 `incomplete` 次数。
 - 周回顾时从本地 JSONL 提炼摘要，生成 `hunyi/log` 候选条目；经确认后批量写入 MemPalace。原始 JSONL 保留在本机，供回溯。
 
 示例元数据行（不含参数正文）：

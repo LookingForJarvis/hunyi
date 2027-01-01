@@ -76,9 +76,9 @@ async function readPrinciples(options = {}) {
   const env = options.env || process.env
   const fetchImpl = options.fetchImpl || globalThis.fetch
   const hub = hubUrls(env, options.hubUrl)
-  const health = await checkHubHealth({ healthUrl: hub.healthUrl, timeoutMs: 2000, fetchImpl })
+  const health = await checkHubHealth({ healthUrl: hub.healthUrl, timeoutMs: 2000, fetchImpl, env })
   if (!health.ok) throw new PrinciplesError(`MemPalace hub 不可用（${hub.healthUrl}）：${health.error}`)
-  const client = createHubClient({ mcpUrl: hub.mcpUrl, healthUrl: hub.healthUrl, timeoutMs: 30000, fetchImpl })
+  const client = createHubClient({ mcpUrl: hub.mcpUrl, healthUrl: hub.healthUrl, timeoutMs: 30000, fetchImpl, env })
   const id = await findHunyiDrawer(client, 'hunyi/principles')
   const content = await readDrawerContent(client, id)
   const entries = parseEntries(content, '条目').map((entry) => ({

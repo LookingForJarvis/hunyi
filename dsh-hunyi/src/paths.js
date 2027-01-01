@@ -6,6 +6,7 @@ import { accessSync, constants, existsSync, readFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
+import { enforceHubUrlPolicy, hubAuthHeaders, hubPolicyFromEnv } from './hub-policy.js'
 
 export const DEFAULT_PROFILE = 'hunyi'
 export const DEFAULT_HUB_URL = 'http://127.0.0.1:8765'
@@ -164,7 +165,10 @@ export function hubBaseUrl(env = process.env, override) {
 
 export function hubUrls(env = process.env, override) {
   const base = hubBaseUrl(env, override)
-  return { base, mcpUrl: `${base}/mcp`, healthUrl: `${base}/healthz` }
+  const policyOptions = hubPolicyFromEnv(env)
+  const policy = enforceHubUrlPolicy(base, policyOptions, 'hub')
+  const authHeaders = hubAuthHeaders({ token: policyOptions.token })
+  return { base, mcpUrl: `${base}/mcp`, healthUrl: `${base}/healthz`, remote: policy.remote, authHeaders }
 }
 
 function isExecutable(file) {

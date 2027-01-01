@@ -17,7 +17,7 @@ import path from 'node:path'
 import { confirmAction } from './confirm.js'
 import { POINTER_TEXT } from './config.js'
 import { atomicWriteFile, uniqueBackupPath, writePrivateFile } from './fs-util.js'
-import { checkHubHealth, createHubClient } from './hub.js'
+import { buildWhitelist, checkHubHealth, createHubClient } from './hub.js'
 import { writeReceipt } from './init.js'
 import { hunyiStateDir, hubUrls, resolveDshHome } from './paths.js'
 
@@ -687,26 +687,38 @@ function writeGateState(dshHome, state) {
 }
 
 /**
- * 读取 hub 的实际工具清单并取 readOnlyHint 为 true 的工具名。
+ * 读取 hub 实际工具清单并生成安全策略（只读工具 + 稳定策略指纹）。
+ * 只读分类由 buildWhitelist 统一完成：重复冲突拒绝、关键写工具静态强制写入。
  */
-export async function fetchReadOnlyToolNames(options = {}) {
+export async function fetchHubToolPolicy(options = {}) {
   const env = options.env || process.env
-  const fetchImpl = options.fetchImpl || globalThis.fetch
+  const fetchImpl = options.hubFetchImpl || options.fetchImpl || globalThis.fetch
   const { mcpUrl, healthUrl } = hubUrls(env, options.hubUrl)
   const timeoutMs = options.hubTimeoutMs ?? 3000
-  const health = await checkHubHealth({ healthUrl, timeoutMs, fetchImpl })
+  const prefix = options.prefix || 'mcp__mempalace__'
+  const health = await checkHubHealth({ healthUrl, timeoutMs, fetchImpl, env })
   if (!health.ok) {
-    throw new AdapterError(`MemPalace hub 不可用，无法生成 OpenCode 写门禁白名单（${healthUrl}）：${health.error}`)
+    throw new AdapterError(`MemPalace hub 不可用，无法生成适配器写门禁策略（${healthUrl}）：${health.error}`)
   }
   try {
-    const client = createHubClient({ mcpUrl, healthUrl, timeoutMs: Math.max(timeoutMs, 10000), fetchImpl })
+    const client = createHubClient({ mcpUrl, healthUrl, timeoutMs: Math.max(timeoutMs, 10000), fetchImpl, env })
     const tools = await client.listTools()
-    return tools
-      .filter((tool) => tool && tool.annotations?.readOnlyHint === true && typeof tool.name === 'string')
-      .map((tool) => tool.name)
+    const whitelist = buildWhitelist(tools, { prefix })
+    const readOnlyTools = whitelist.readOnly
+      .filter((fullName) => fullName !== `${prefix}load_tools`)
+      .map((fullName) => fullName.slice(prefix.length))
+    return { tools, whitelist, readOnlyTools, fingerprint: whitelist.version }
   } catch (error) {
-    throw new AdapterError(`读取 hub 工具清单失败，无法生成 OpenCode 写门禁：${error?.message || String(error)}`)
+    throw new AdapterError(`读取 hub 工具清单失败，无法生成适配器写门禁策略：${error?.message || String(error)}`)
   }
+}
+
+/**
+ * 读取 hub 的实际工具清单并取安全分类后的只读工具名。
+ */
+export async function fetchReadOnlyToolNames(options = {}) {
+  const policy = await fetchHubToolPolicy(options)
+  return policy.readOnlyTools
 }
 
 /**
@@ -1003,6 +1015,25 @@ export function inspectOpenCodeGate(options = {}) {
     }
   }
   if (tailMatches) {
+    const storedFingerprint = typeof managedState?.policyFingerprint === 'string'
+      ? managedState.policyFingerprint
+      : null
+    const currentFingerprint = typeof options.policyFingerprint === 'string'
+      ? options.policyFingerprint
+      : null
+    if (storedFingerprint && currentFingerprint && storedFingerprint !== currentFingerprint) {
+      return {
+        status: 'stale',
+        rules: expected,
+        check: {
+          id: 'opencode-gate',
+          title: 'OpenCode 写门禁',
+          status: 'warn',
+          message: `OpenCode 写门禁策略已过期：本地记录指纹 ${storedFingerprint} 与当前 hub 工具策略 ${currentFingerprint} 不一致（工具清单/只读分类已变化）`,
+          fix: '重新运行 hunyi setup opencode 预览并更新静态权限规则；确认工具清单变化符合预期',
+        },
+      }
+    }
     return {
       status: 'active',
       rules: expected,
@@ -1010,7 +1041,7 @@ export function inspectOpenCodeGate(options = {}) {
         id: 'opencode-gate',
         title: 'OpenCode 写门禁',
         status: 'ok',
-        message: `permissions 写门禁已配置：${serverName}_* → ask；${expected.length - 1} 个只读工具 → allow（来自 hub readOnlyHint）；审计通过本地会话库按需导入（非实时）`,
+        message: `permissions 写门禁已配置：${serverName}_* → ask；${expected.length - 1} 个只读工具 → allow（来自 hub 工具注解与静态写工具保护）；审计通过本地会话库按需导入（非实时）`,
       },
     }
   }
@@ -1059,6 +1090,7 @@ export function inspectOpenCodeAdapter(options = {}) {
     dshHome,
     serverName,
     ...(options.readOnlyTools !== undefined ? { readOnlyTools: options.readOnlyTools } : {}),
+    ...(options.policyFingerprint !== undefined ? { policyFingerprint: options.policyFingerprint } : {}),
   })
   const agentsExists = existsSync(paths.agents)
   const agents = agentsExists ? readFileSync(paths.agents, 'utf8') : ''
@@ -1123,7 +1155,7 @@ export function inspectOpenCodeAdapter(options = {}) {
       status: 'ok',
       message: `托管块已安装且与当前指针一致；MemPalace MCP 已配置（${mcp.url}）；写门禁 permissions 已配置；斜杠命令 ${command.status === 'managed' ? '已安装' : '未安装'}；审计通过本地会话库按需导入（非实时）`,
     }
-  } else if (gate.status === 'missing' || gate.status === 'drifted' || gate.status === 'unknown' || gate.status === 'conflict') {
+  } else if (gate.status === 'missing' || gate.status === 'drifted' || gate.status === 'unknown' || gate.status === 'conflict' || gate.status === 'stale') {
     status = 'partial'
     check = {
       id: 'opencode-adapter',
@@ -1225,13 +1257,20 @@ export async function runSetupOpenCode(options = {}) {
   if (!blockPlan.ok) throw new AdapterError(blockPlan.error)
 
   let readOnlyTools = options.readOnlyTools
-  if (!remove && !Array.isArray(readOnlyTools)) {
-    readOnlyTools = await fetchReadOnlyToolNames({
-      env,
-      hubUrl: options.hubUrl,
-      fetchImpl: options.fetchImpl,
-      hubTimeoutMs: options.hubTimeoutMs,
-    })
+  let policyFingerprint = typeof options.policyFingerprint === 'string' ? options.policyFingerprint : null
+  let policySource = 'explicit'
+  const hubPolicyOptions = {
+    env,
+    hubUrl: options.hubUrl,
+    fetchImpl: options.hubFetchImpl || options.fetchImpl,
+    hubTimeoutMs: options.hubTimeoutMs,
+    ...(options.hubPolicyPrefix ? { prefix: options.hubPolicyPrefix } : {}),
+  }
+  if (!remove && (!Array.isArray(readOnlyTools) || options.hubFetchImpl || options.revalidatePolicy === true)) {
+    const policy = await fetchHubToolPolicy(hubPolicyOptions)
+    readOnlyTools = policy.readOnlyTools
+    policyFingerprint = policy.fingerprint
+    policySource = 'hub'
   }
 
   const expectedMcpUrl = options.expectedMcpUrl || hubUrls(env, options.hubUrl).mcpUrl
@@ -1381,6 +1420,15 @@ export async function runSetupOpenCode(options = {}) {
   if (currentCommand !== commandSnapshot) {
     throw new AdapterError(`${commandPlan.file} 在确认期间被其他进程修改，已中止写入；请重新运行 hunyi setup opencode`)
   }
+  // 确认后、写入前重新读取 hub 工具策略并校验指纹；变化则拒绝写入旧权限快照。
+  if (!remove && policySource === 'hub') {
+    const latestPolicy = await fetchHubToolPolicy(hubPolicyOptions)
+    if (policyFingerprint && latestPolicy.fingerprint !== policyFingerprint) {
+      throw new AdapterError(
+        `hub 工具策略在确认期间发生变化（指纹 ${policyFingerprint} → ${latestPolicy.fingerprint}），已中止写入旧权限；请重新运行 hunyi setup opencode 预览并确认`,
+      )
+    }
+  }
 
   const backups = []
   const appliedSteps = []
@@ -1408,6 +1456,7 @@ export async function runSetupOpenCode(options = {}) {
           ? false
           : Boolean(gatePlan.addedMcpServer || previousState?.addedMcpServer),
         hadPermissionsField: gatePlan.hadPermissionsField,
+        policyFingerprint: remove ? null : policyFingerprint,
         updatedAt: now.toISOString(),
       })
       appliedSteps.push('gate-config')
@@ -1506,6 +1555,7 @@ export async function runSetupOpenCode(options = {}) {
       removedMcpServer: gatePlan.removedMcpServer,
       gateRulesCount: remove ? 0 : gatePlan.rules.length,
       readOnlyAllowCount: remove ? 0 : gatePlan.readOnlyCount,
+      policyFingerprint: remove ? null : policyFingerprint,
       mcpConfigured: remove ? mcp.configured : true,
       jsonc: gatePlan.isJsonc || false,
     },
@@ -1527,6 +1577,7 @@ export async function runSetupOpenCode(options = {}) {
     commandFile: commandPlan.file,
     target,
     configFile: gatePlan.file,
+    policyFingerprint: remove ? null : policyFingerprint,
     backups,
     backup: backups[0] || null,
     receipt,

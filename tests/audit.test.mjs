@@ -130,7 +130,12 @@ test('AuditLogger 未显式传 env 时读取 process.env.HUNYI_AUDIT_DIR（真�
   const previous = process.env.HUNYI_AUDIT_DIR
   process.env.HUNYI_AUDIT_DIR = envDir
   try {
-    const logger = new AuditLogger({ dshHome, dir: path.join(temp, 'configured'), logger: { error() {} } })
+    const logger = new AuditLogger({
+      dshHome,
+      dir: path.join(temp, 'configured'),
+      now: () => new Date('2026-12-31T00:00:00Z'),
+      logger: { error() {} },
+    })
     const result = logger.append({ ts: '2026-12-31T00:00:00.000Z', tool: 'mcp__mempalace__mempalace_status', kind: 'read' })
     assert.equal(result.ok, true)
     assert.equal(result.file, path.join(envDir, '2026-12.jsonl'))

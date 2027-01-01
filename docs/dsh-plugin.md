@@ -29,15 +29,15 @@
 
 ## MCP 连接
 
-- 使用 `@deepseek-ai/dsh-mcp-client`，`transport: streamable-http`，`url: http://127.0.0.1:8765/mcp`，`reconnect.enabled: true`。
+- 使用 `@deepseek-ai/dsh-mcp-client`，`transport: streamable-http`，`url: http://127.0.0.1:8765/mcp`，`reconnect.enabled: true`。默认只允许本机 loopback hub；远程 hub 需 `hub.allowRemote` / `HUNYI_ALLOW_REMOTE_HUB=1` + HTTPS + `hub.token` / `HUNYI_HUB_TOKEN`，并校验 `healthz` 与 MCP `initialize` 的 `serverInfo.name`。后续请求携带协商后的 `MCP-Protocol-Version`。
 - v0.1 默认 `toolLoading: on-demand`：避免 47 个 MemPalace 工具的完整 schema 常驻上下文；代价是模型需要显式调用 `mcp__mempalace__load_tools`。`doctor` 实测读取成功率与 token 成本；若稳定性不足可切换 `eager`，作为可配置回退。
 - `failOnStartupError` 建议为 false：hub 不在时不拖垮宿主启动；由 `doctor` 报告并可稍后重连。
 - hub 离线、MCP 断开时插件不崩溃、不阻塞主流程，并给出可读错误与 `doctor` 建议。
 
 ## 写门禁与审计
 
-- 写门禁监听 `tools/pre-execute` waterfall，动态白名单与 fail-closed 规则见 [write-policy.md](write-policy.md#dsh-写门禁要点)。
-- 本地审计使用 `tools/result` 做最终观察，写入 `$DSH_HOME/hunyi/logs/YYYY-MM.jsonl`，只记元数据，不记正文。
+- 写门禁监听 `tools/pre-execute` waterfall，动态白名单（重复/冲突拒绝、关键写工具静态强制写入、写入集合优先）、策略指纹与 fail-closed 规则见 [write-policy.md](write-policy.md#dsh-写门禁要点)。
+- 本地审计使用 `tools/result` 做最终观察，写入 `$DSH_HOME/hunyi/logs/YYYY-MM.jsonl`，只记元数据，不记正文；追踪器过期/溢出补写 `incomplete` 审计并告警。
 - 审计日志写失败要显式报错并进入 `doctor` 告警，不静默吞掉。
 
 ## 管理命令
@@ -45,7 +45,7 @@
 - **从零一条命令安装**：`./bin/hunyi install`。先预览并确认；没有 MemPalace 时通过 `uv` 安装（缺 uv 时尝试 Homebrew），没有 hub 时启动本机单写者（macOS 写 LaunchAgent），再用标准命令 `dsh plugin --profile desktop add ./dsh-hunyi` 安装插件，最后只补缺失的 `hunyi/*` 种子并运行 doctor。支持 `--dry-run` 预览与 `--yes` 跳过确认。
 - **仅安装插件（标准命令）**：`dsh plugin --profile desktop add ./dsh-hunyi`（桌面端实际启动的 profile）；隔离验证用 `dsh plugin --profile hunyi add ./dsh-hunyi`。插件包自带的 `cordis.patch.yml` 已装配 MCP、提示指针、门禁与审计，**安装不需要额外配置脚本或 `hunyi setup`**。
 - `hunyi init`：要求 MemPalace hub 已就绪；读取 `wing_hunyi` 已有逻辑 key，只对缺失的 `hunyi/core`、`hunyi/skills/*`、`hunyi/principles`、`hunyi/tools`、`hunyi/projects`、`hunyi/log`、`hunyi/review` 提出种子草案，预览 → 确认 → 写入 → 读回校验，不覆盖已有数据。
-- `hunyi doctor`：默认只读检查 dsh CLI/版本、profile 与插件、组合配置、hub 健康与单写者、只读白名单版本、`wing_hunyi` 逻辑 key（缺失/重复/别名冲突）、本地审计目录与写入告警（含 `audit-error.json` 与当月文件可写性）、OpenCode/思源适配与门禁、适配器清单与能力声明；输出“正常/异常/盲区”与精确修复建议。`doctor --apply` 需预览并确认后修复受管适配器（复用 setup 的备份/读回）、更新 `$DSH_HOME/hunyi/adapters.json` 适配器清单并写回执/失败回执；`--dry-run`/`--json` 可用。`probe` 提供可粘贴到新会话的测试用例（读 `hunyi/core`、验证写拦截），不自动开新会话烧 token。
+- `hunyi doctor`：默认只读检查 dsh CLI/版本、profile 与插件、组合配置、hub 健康与连接策略/单写者、只读白名单版本、`wing_hunyi` 逻辑 key（缺失/重复/别名冲突）、本地审计目录与写入告警（含 `audit-error.json` 与当月文件可写性）、OpenCode/思源适配与门禁、适配器清单与能力声明；输出“正常/异常/盲区”与精确修复建议。适配器检查包含工具策略指纹一致性（`stale`）；`doctor --apply` 需预览并确认后修复受管适配器（复用 setup 的备份/读回）、更新 `$DSH_HOME/hunyi/adapters.json` 适配器清单并写回执/失败回执；`--dry-run`/`--json` 可用。`probe` 提供可粘贴到新会话的测试用例（读 `hunyi/core`、验证写拦截），不自动开新会话烧 token。
 - 只读体检：`hunyi tools check|list`（工具字段/运维盲区/文档镜像/工程位置）、`hunyi projects check|list`（进行中 ≤3、缺下一步/卡点/陈旧、聚焦建议）、`hunyi principles check|list --checkpoint <新建项目|项目更新|周回顾>`（三个固定复查点，待校准信号仅供参考）；均不改数据、不执行自检命令。
 - 参数校验：`--days` 为 1–365 整数、`--weekday/--hour/--minute` 范围校验、`--only/--source/--job` 白名单校验、`--checkpoint` 只允许 新建项目 / 项目更新 / 周回顾（`principles check` 必填）、`tools/projects list` 的 `--category/--status` 枚举校验、`setup` 必须显式指定适配器；参数错误退出码 2。
 - `hunyi help`：类似 man/help，给出完整使用示例（新建项目、更新项目、周回顾、给建议、工具维护、doctor）。
@@ -71,7 +71,7 @@ audit:
 
 gate:
   targetPrefix: "mcp__mempalace__"
-  readOnlyAllowlist: generated-from-hub
+  readOnlyAllowlist: generated-from-hub  # 拒绝重复/冲突；关键写工具静态强制写入
 ~~~
 
 ## 待实测项

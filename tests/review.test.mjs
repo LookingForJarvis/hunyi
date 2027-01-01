@@ -55,7 +55,7 @@ function makeFixture(options = {}) {
     if (message.method === 'initialize') {
       return new Response(JSON.stringify({
         jsonrpc: '2.0', id: message.id,
-        result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'mock' } },
+        result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'mempalace' } },
       }), { status: 200, headers: { 'content-type': 'application/json' } })
     }
     if (message.method === 'notifications/initialized') return new Response(null, { status: 202 })
@@ -640,4 +640,30 @@ test('collectAuditEntries 清洗损坏/异常字段行，summarizeAudit 不受�
   assert.equal(stats.gate.ask, 1)
   assert.equal(stats.result.ok, 1)
   assert.match(formatAuditSummary(stats), /高频工具/)
+})
+
+test('H-07 summarizeAudit 统计 incomplete 结果并写入摘要', () => {
+  const stats = summarizeAudit([
+    {
+      ts: '2026-12-31T10:00:00.000Z',
+      tool: 'mcp__mempalace__mempalace_update_drawer',
+      kind: 'write',
+      gate: 'ask',
+      result: 'incomplete',
+      incomplete: true,
+      durationMs: 600000,
+    },
+    {
+      ts: '2026-12-31T10:01:00.000Z',
+      tool: 'mcp__mempalace__mempalace_search',
+      kind: 'read',
+      gate: 'allow',
+      result: 'ok',
+      durationMs: 3,
+    },
+  ])
+  assert.equal(stats.total, 2)
+  assert.equal(stats.result.incomplete, 1)
+  assert.equal(stats.result.ok, 1)
+  assert.match(formatAuditSummary(stats), /incomplete 1/)
 })

@@ -1,4 +1,4 @@
-# 浑仪 · 核心定义（hunyi/core）v1.6 · 2026-12-31
+# 浑仪 · 核心定义（hunyi/core）v1.7 · 2027-01-01
 
 > 单一事实来源（SSOT）。浑仪的规则、原则与运行状态只在这里写、只在这里改。
 > 各 agent 侧只留不超过 5 行的薄钩子指向本条；不在入口复制规则正文。外部笔记与仓库 docs/ 中的设计说明是讨论材料，冲突时以本条目及 `hunyi/*` 对应条目为准。
@@ -34,7 +34,8 @@
 - **L1 机械追加**：插件自动写本地审计 JSONL（默认 `$DSH_HOME/hunyi/logs/YYYY-MM.jsonl`），只记时间、工具、读写类别、门禁决定、结果等元数据；不记对话正文与个人信息；不自动删除旧文件。写入失败不静默吞掉：记录 `audit-error.json` 状态 marker，下一次成功写入自动清除，`hunyi doctor` 对此告警。
 - **L2 语义写入**：新建/更新项目、状态流转、工具登记、回顾结论、修改 `core` / `skills` / `principles` 等，必须预览 + 用户确认；同类写入尽量合并为一次确认；提交后读回。
 - **L3 破坏性写入**：删除、覆盖、归档、批量替换、改写已有原则，逐次明确确认；结果不明不自动重试，先读回。
-- dsh 写门禁监听 `tools/pre-execute`：只读白名单从 hub 工具清单生成；任何非只读 `mcp__mempalace__*` 返回 `ask`；未识别工具默认 `ask`；无审批服务按 `deny`。门禁覆盖整个 MemPalace，不只 `hunyi/*`。
+- dsh 写门禁监听 `tools/pre-execute`：只读白名单从 hub 工具清单生成，安全分类拒绝同名工具注解冲突、注解缺失或未声明只读的工具归写入、关键写工具按名称静态强制写入且写入集合优先；任何非只读 `mcp__mempalace__*` 返回 `ask`；未识别工具默认 `ask`；无审批服务按 `deny`。门禁覆盖整个 MemPalace，不只 `hunyi/*`。
+- 写入治理安全边界：Hub 默认只允许本机 loopback，远程连接需显式启用、HTTPS 与认证令牌，并通过 healthz 与 MCP initialize 的 serverInfo.name 校验服务身份；后续 MCP 请求携带协商后的协议版本头。OpenCode/思源写门禁由安全分类后的只读名单生成，确认后写入前重读 hub 策略，策略指纹变化即中止，`doctor` 报告 `stale`；思源不信任工具注解（`trustToolAnnotations: false`）。审计追踪器过期或容量溢出补写 `incomplete` 审计并告警；`audit import` 在跨进程文件锁内去重追加。
 - 不自动修改 `AGENTS.md`、外部笔记内容或 MemPalace 语义数据；`install / init / setup / sync / doctor apply` 也需预览、确认并保留回滚清单。工具管理的例外：`hunyi sync siyuan --only tools` 经确认后把 `hunyi/tools` 回写到思源固定目录 `/概念笔记(N)/工具` 的受管工具文档与根文档《工具》总览；其余思源笔记仍只读。
 - 外部会话元数据：`hunyi audit import` 只读提取 OpenCode 本地会话库与思源智能体会话中的 MemPalace 工具调用元数据（时间/工具名/读写类别/门禁映射/结果/耗时/目标 key），按 `entryId` 幂等追加到本地审计 JSONL；不导入参数、命令、结果文本或对话正文。`review` / `upgrade` 会尽力自动导入（失败不阻断）。
 - 周回顾从本地 JSONL 提炼摘要（`hunyi review`），经确认后写入 `hunyi/log` 候选；原始 JSONL 留在本机供回溯；结论可用 `--conclusion` 写入 `hunyi/review`。macOS 可用 `hunyi schedule install --job review` 通过 LaunchAgent 每周自动运行确定性回顾摘要；`--job dashboard` 可定时生成看板。
@@ -88,3 +89,4 @@
 - v1.4 · 2026-12-31：工具管理对齐思源升级方案——`personal-toolbox` 纳入思源笔记作为工具（总体原则《思源笔记框架》、渐进式展开）；工具表新增 `文档` / `个人偏好` / `升级` 字段并保留跨同步；工具注册表加入思源笔记、OpenCode、dsh、MemPalace 与共享 Agent Skill（Skill/MCP 收集）；同步为受管工具记录默认文档路径。
 - v1.5 · 2026-12-31：工具管理双向同步——固定目录 `/概念笔记(N)/工具`（根文档《工具》总览 + 分类目录工具文档）；`hunyi sync siyuan --only tools` 从 `hunyi/tools` 生成/更新思源工具文档与总览（内容哈希、备份、读回）；工具字段新增 `工程位置` / `启动命令`；新增工具「自动记账工具」；更新工具管理后必须回写思源。
 - v1.6 · 2026-12-31：治理闭环补齐——新增 `doctor --apply`（修复受管适配器 + 更新本地适配器清单，备份/读回/回执）、单写者检查、`audit-error.json` 告警；新增 `hunyi tools check|list`、`hunyi projects check|list`、`hunyi principles check|list --checkpoint <新建项目|项目更新|周回顾>`；明确给建议不属于偏离提醒复查点；`review` 汇总项目健康、待归位事项与结论草稿；`upgrade apply` 支持新建 skill、`apply.sha256` 与备份不覆盖；同步增加识别空值/骤降保护、归档项目识别、手工文档字段保留；`doctor` 参数校验、审计目录解析统一。
+- v1.7 · 2027-01-01：v0.2 安全加固——白名单拒绝重复/冲突注解并静态强制关键写工具；Hub 默认 loopback，远程需显式开启 + HTTPS + 令牌并校验服务身份/协议版本头；OpenCode/思源写门禁记录策略指纹，确认后重读、doctor 检测 stale，思源关闭工具注解信任；审计追踪器淘汰补写 incomplete，审计导入加跨进程锁，思源状态写入事务化。

@@ -141,7 +141,7 @@ function createMockServer({ workspace }) {
         if (message.method === 'initialize') {
           return json({
             jsonrpc: '2.0', id: message.id,
-            result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'e2e-hub' } },
+            result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'mempalace' } },
           })
         }
         if (message.method === 'notifications/initialized') {
@@ -376,6 +376,7 @@ exit 1
   const env = {
     ...process.env,
     HOME: home,
+    XDG_CONFIG_HOME: path.join(home, '.config'),
     DSH_HOME: dshHome,
     HUNYI_HUB_URL: baseUrl,
     HUNYI_DSH_BIN: fakeDsh,

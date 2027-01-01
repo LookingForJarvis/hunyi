@@ -18,6 +18,7 @@
 | 适配器工程手册（从 dsh/OpenCode/SiYuan 实践固化） | [adapter-playbook.md](adapter-playbook.md) |
 | 触发口令、能力/skill、偏离提醒、自我进化 | [workflows.md](workflows.md) |
 | v0.1 范围、验收、风险与待定项 | [v0.1.md](v0.1.md) |
+| v0.2 安全加固与一致性修复（H-01～H-09） | [v0.2.md](v0.2.md) |
 
 ## 最小必要事实
 

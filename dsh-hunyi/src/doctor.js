@@ -527,21 +527,35 @@ export async function runDoctor(options = {}) {
   const profileInfo = checkProfileAndRows({ dshHome, profile, dshCli, env })
   checks.push(...profileInfo.checks)
 
-  const { mcpUrl, healthUrl } = options.hubUrl
-    ? {
-        mcpUrl: `${String(options.hubUrl).replace(/\/+$/, '')}/mcp`,
-        healthUrl: `${String(options.hubUrl).replace(/\/+$/, '')}/healthz`,
-      }
-    : hubUrls(env)
+  let mcpUrl = null
+  let healthUrl = null
+  let hubUrlError = null
+  try {
+    const urls = hubUrls(env, options.hubUrl)
+    mcpUrl = urls.mcpUrl
+    healthUrl = urls.healthUrl
+  } catch (error) {
+    hubUrlError = error
+  }
   const hubTimeoutMs = options.hubTimeoutMs ?? 2000
 
-  const health = await checkHubHealth({ healthUrl, timeoutMs: hubTimeoutMs, fetchImpl })
+  const health = hubUrlError
+    ? { ok: false, error: hubUrlError.message || String(hubUrlError) }
+    : await checkHubHealth({ healthUrl, timeoutMs: hubTimeoutMs, fetchImpl, env })
   if (health.ok) {
     checks.push({
       id: 'hub',
       title: 'MemPalace hub 健康',
       status: 'ok',
       message: `GET ${healthUrl} 返回 ok`,
+    })
+  } else if (hubUrlError) {
+    checks.push({
+      id: 'hub',
+      title: 'MemPalace hub 健康',
+      status: 'fail',
+      message: `hub 地址策略拒绝：${health.error}`,
+      fix: '默认只允许本机 loopback hub；远程 hub 必须显式开启 allowRemote（HUNYI_ALLOW_REMOTE_HUB=1）、使用 HTTPS 并配置认证令牌，且通过服务身份校验',
     })
   } else {
     checks.push({
@@ -584,6 +598,7 @@ export async function runDoctor(options = {}) {
   let hubClient = null
   let readOnlyTools = Array.isArray(options.readOnlyTools) ? options.readOnlyTools : null
   let hubToolNames = Array.isArray(options.hubTools) ? options.hubTools : null
+  let policyFingerprint = null
   if (!health.ok) {
     checks.push({
       id: 'whitelist',
@@ -599,16 +614,18 @@ export async function runDoctor(options = {}) {
         healthUrl,
         timeoutMs: hubTimeoutMs,
         fetchImpl,
+        env,
       })
       hubClient = client
       const tools = await client.listTools()
-      readOnlyTools = tools
-        .filter((tool) => tool && tool.annotations?.readOnlyHint === true && typeof tool.name === 'string')
-        .map((tool) => tool.name)
-      hubToolNames = tools
-        .filter((tool) => tool && typeof tool.name === 'string')
-        .map((tool) => tool.name)
       whitelist = buildWhitelist(tools, { prefix: 'mcp__mempalace__' })
+      policyFingerprint = whitelist.version
+      readOnlyTools = whitelist.readOnly
+        .filter((fullName) => fullName !== 'mcp__mempalace__load_tools')
+        .map((fullName) => fullName.slice('mcp__mempalace__'.length))
+      hubToolNames = tools
+        .filter((tool) => tool && typeof tool.name === 'string' && tool.name.trim())
+        .map((tool) => tool.name.trim())
       const cacheFile = whitelistCachePath(dshHome)
       const cache = readJsonFile(cacheFile)
       whitelistCache = { file: cacheFile, ...cache }
@@ -761,29 +778,65 @@ export async function runDoctor(options = {}) {
     })
   }
 
-  const opencodeInfo = inspectOpenCodeAdapter({
-    env,
-    dshHome,
-    ...(options.hubUrl ? { hubUrl: options.hubUrl } : {}),
-    ...(options.opencodePaths ? { paths: options.opencodePaths } : {}),
-    ...(options.mcpUrl ? { mcpUrl: options.mcpUrl } : {}),
-    ...(readOnlyTools ? { readOnlyTools } : {}),
-  })
-  checks.push(opencodeInfo.check)
-  if (opencodeInfo.gateCheck) checks.push(opencodeInfo.gateCheck)
-  if (opencodeInfo.commandCheck) checks.push(opencodeInfo.commandCheck)
+  let opencodeInfo
+  if (hubUrlError) {
+    opencodeInfo = {
+      status: 'unknown',
+      gate: { status: 'unknown' },
+      mcp: { configured: false },
+      check: {
+        id: 'opencode-adapter',
+        title: 'OpenCode 适配器',
+        status: 'warn',
+        message: `hub 地址策略无效，跳过 OpenCode 适配检查：${hubUrlError.message || String(hubUrlError)}`,
+        fix: '先修正 hub 连接配置，再重新运行 hunyi doctor',
+      },
+    }
+    checks.push(opencodeInfo.check)
+  } else {
+    opencodeInfo = inspectOpenCodeAdapter({
+      env,
+      dshHome,
+      ...(options.hubUrl ? { hubUrl: options.hubUrl } : {}),
+      ...(options.opencodePaths ? { paths: options.opencodePaths } : {}),
+      ...(options.mcpUrl ? { mcpUrl: options.mcpUrl } : {}),
+      ...(readOnlyTools ? { readOnlyTools } : {}),
+      ...(policyFingerprint ? { policyFingerprint } : {}),
+    })
+    checks.push(opencodeInfo.check)
+    if (opencodeInfo.gateCheck) checks.push(opencodeInfo.gateCheck)
+    if (opencodeInfo.commandCheck) checks.push(opencodeInfo.commandCheck)
+  }
 
-  const siyuanInfo = inspectSiyuanAdapter({
-    env,
-    dshHome,
-    ...(options.hubUrl ? { hubUrl: options.hubUrl } : {}),
-    ...(options.siyuanPaths ? { paths: options.siyuanPaths } : {}),
-    ...(options.mcpUrl ? { mcpUrl: options.mcpUrl } : {}),
-    ...(readOnlyTools ? { readOnlyTools } : {}),
-    ...(hubToolNames ? { hubTools: hubToolNames } : {}),
-  })
-  checks.push(siyuanInfo.check)
-  if (siyuanInfo.gateCheck) checks.push(siyuanInfo.gateCheck)
+  let siyuanInfo
+  if (hubUrlError) {
+    siyuanInfo = {
+      status: 'unknown',
+      serverOk: false,
+      gate: { status: 'unknown' },
+      check: {
+        id: 'siyuan-adapter',
+        title: '思源适配器',
+        status: 'warn',
+        message: `hub 地址策略无效，跳过思源适配检查：${hubUrlError.message || String(hubUrlError)}`,
+        fix: '先修正 hub 连接配置，再重新运行 hunyi doctor',
+      },
+    }
+    checks.push(siyuanInfo.check)
+  } else {
+    siyuanInfo = inspectSiyuanAdapter({
+      env,
+      dshHome,
+      ...(options.hubUrl ? { hubUrl: options.hubUrl } : {}),
+      ...(options.siyuanPaths ? { paths: options.siyuanPaths } : {}),
+      ...(options.mcpUrl ? { mcpUrl: options.mcpUrl } : {}),
+      ...(readOnlyTools ? { readOnlyTools } : {}),
+      ...(hubToolNames ? { hubTools: hubToolNames } : {}),
+      ...(policyFingerprint ? { policyFingerprint } : {}),
+    })
+    checks.push(siyuanInfo.check)
+    if (siyuanInfo.gateCheck) checks.push(siyuanInfo.gateCheck)
+  }
 
   const adapterInfo = buildAdapterList({
     dshVersion,
