@@ -1,10 +1,21 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { DatabaseSync } from 'node:sqlite'
+import { pathToFileURL } from 'node:url'
 import {
+  auditImportLockPath,
   classifyMempalaceToolKind,
   collectOpenCodeAuditEntries,
   collectSiyuanAuditEntries,
@@ -12,8 +23,13 @@ import {
   normalizeMempalaceToolName,
   parseOpenCodeToolPart,
   runAuditImport,
+  withAuditImportLock,
 } from '../dsh-hunyi/src/audit-import.js'
 import { sink } from './helpers/mock-hub.mjs'
+
+const AUDIT_IMPORT_MODULE_URL = pathToFileURL(
+  path.resolve(new URL('../dsh-hunyi/src/audit-import.js', import.meta.url).pathname),
+).href
 
 function makeFixture() {
   const root = mkdtempSync(path.join(os.tmpdir(), 'hunyi-audit-import-'))
@@ -309,4 +325,106 @@ test('外部来源不可用时优雅跳过并给出来源路径', async () => {
   assert.ok(result.sources.opencode.dbPath)
   assert.equal(result.sources.siyuan.exists, false)
   assert.equal(result.warnings.length, 0)
+})
+
+test('importExternalAudit 跨进程并发导入同一批 entryId 时每条只写入一次', async () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'hunyi-audit-concurrent-'))
+  const home = path.join(root, 'home')
+  const dshHome = path.join(home, '.dsh')
+  const workspace = path.join(root, 'siyuan')
+  const sessionsDir = path.join(workspace, 'data', 'storage', 'ai', 'agent', 'sessions', 'sess-concurrent')
+  mkdirSync(sessionsDir, { recursive: true })
+  const now = new Date('2026-12-31T12:00:00.000Z')
+  const toolCalls = []
+  for (let index = 0; index < 30; index += 1) {
+    toolCalls.push({
+      id: `call-${index}`,
+      name: 'mcp______mempalace_search',
+      state: 'finished',
+      result: '{}',
+    })
+  }
+  writeFileSync(path.join(sessionsDir, 'session.json'), JSON.stringify({
+    id: 'sess-concurrent',
+    entries: [{ id: 'entry-1', timestamp: now.getTime() - 1000, toolCalls }],
+  }))
+  const env = {
+    HOME: home,
+    DSH_HOME: dshHome,
+    SIYUAN_WORKSPACE: workspace,
+    HUNYI_OPENCODE_DB: path.join(root, 'missing.db'),
+    PATH: '/usr/bin:/bin',
+  }
+  const script = `import { runAuditImport } from ${JSON.stringify(AUDIT_IMPORT_MODULE_URL)}
+const out = { write() { return true } }
+const result = await runAuditImport({
+  env: process.env,
+  now: new Date('2026-12-31T12:00:00.000Z'),
+  days: 30,
+  source: 'siyuan',
+  stdout: out,
+})
+process.stdout.write(JSON.stringify({ total: result.total, skipped: result.skipped }))
+`
+  const runChild = () => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.on('data', (chunk) => { stdout += chunk })
+    child.stderr.on('data', (chunk) => { stderr += chunk })
+    child.on('error', reject)
+    child.on('close', (code) => {
+      if (code !== 0) {
+        reject(new Error(`子进程导入失败（退出码 ${code}）：${stderr}`))
+        return
+      }
+      try {
+        resolve(JSON.parse(stdout))
+      } catch (error) {
+        reject(new Error(`子进程输出无法解析：${stdout}（${error.message}）`))
+      }
+    })
+  })
+
+  const results = await Promise.all([runChild(), runChild(), runChild()])
+  assert.equal(results.reduce((sum, item) => sum + item.total, 0), 30)
+  const file = path.join(dshHome, 'hunyi', 'logs', '2026-12.jsonl')
+  assert.ok(existsSync(file))
+  const entries = readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  assert.equal(entries.length, 30)
+  assert.equal(new Set(entries.map((entry) => entry.entryId)).size, 30)
+  assert.ok(entries.every((entry) => entry.imported === true))
+  assert.equal(existsSync(auditImportLockPath(dshHome)), false)
+})
+
+test('withAuditImportLock 清理过期锁、超时报告并保留未过期锁', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'hunyi-audit-lock-'))
+  const dshHome = path.join(root, 'dsh')
+  const lockPath = auditImportLockPath(dshHome)
+  mkdirSync(path.dirname(lockPath), { recursive: true })
+  writeFileSync(lockPath, 'stale-lock')
+  const old = new Date(Date.now() - 120000)
+  utimesSync(lockPath, old, old)
+  let ran = false
+  withAuditImportLock(dshHome, () => { ran = true }, {
+    lockTimeoutMs: 500,
+    lockStaleMs: 50,
+    lockRetryMs: 5,
+  })
+  assert.equal(ran, true)
+  assert.equal(existsSync(lockPath), false)
+
+  writeFileSync(lockPath, 'busy-lock')
+  assert.throws(
+    () => withAuditImportLock(dshHome, () => { ran = false }, {
+      lockTimeoutMs: 40,
+      lockStaleMs: 60000,
+      lockRetryMs: 5,
+    }),
+    /等待审计导入锁超时/,
+  )
+  assert.equal(readFileSync(lockPath, 'utf8'), 'busy-lock')
 })

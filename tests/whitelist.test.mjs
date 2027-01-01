@@ -111,3 +111,75 @@ test('load_tools 即使白名单不可用也视为只读', async () => {
   assert.equal(result.readOnly, true)
   assert.equal(result.policy, 'readonly')
 })
+
+test('H-01 写入集合优先于只读集合，关键写工具静态强制写入', async () => {
+  const provider = new WhitelistProvider({
+    client: {
+      async listTools() {
+        return [
+          { name: 'mempalace_search_replace', annotations: { readOnlyHint: true } },
+          { name: 'mempalace_search', annotations: { readOnlyHint: true } },
+        ]
+      },
+    },
+    now: () => 0,
+    ttlMs: 100000,
+    onError: () => {},
+  })
+  const forcedWrite = await provider.classify('mcp__mempalace__mempalace_search_replace')
+  assert.equal(forcedWrite.readOnly, false)
+  assert.equal(forcedWrite.policy, 'write')
+  const read = await provider.classify('mcp__mempalace__mempalace_search')
+  assert.equal(read.readOnly, true)
+  assert.equal(read.policy, 'readonly')
+
+  // 即使白名单对象被污染为同名同时在只读/写入集合，写入集合优先。
+  provider.current = {
+    version: 'polluted',
+    fetchedAt: new Date(0).toISOString(),
+    readOnly: ['mcp__mempalace__mempalace_double'],
+    write: ['mcp__mempalace__mempalace_double'],
+  }
+  const both = await provider.classify('mcp__mempalace__mempalace_double')
+  assert.equal(both.readOnly, false)
+  assert.equal(both.policy, 'write')
+})
+
+test('H-01 同名工具注解冲突刷新失败时保留 last-known-good，超过最大 stale 后 fail-closed', async () => {
+  let clock = 0
+  let conflict = false
+  const errors = []
+  const provider = new WhitelistProvider({
+    client: {
+      async listTools() {
+        if (conflict) {
+          return [
+            { name: 'mempalace_search', annotations: { readOnlyHint: true } },
+            { name: 'mempalace_search', annotations: { readOnlyHint: false } },
+          ]
+        }
+        return [{ name: 'mempalace_search', annotations: { readOnlyHint: true } }]
+      },
+    },
+    now: () => clock,
+    ttlMs: 100,
+    maxStaleMs: 1000,
+    retryMs: 50,
+    onError: (error) => errors.push(error.message),
+  })
+  const first = await provider.classify('mcp__mempalace__mempalace_search')
+  assert.equal(first.readOnly, true)
+  assert.equal(first.policy, 'readonly')
+
+  conflict = true
+  clock = 1000
+  const lkg = await provider.classify('mcp__mempalace__mempalace_search')
+  assert.equal(lkg.readOnly, true)
+  assert.equal(lkg.policy, 'readonly')
+  assert.ok(errors.some((message) => /重复名称.*冲突/.test(message)))
+
+  clock = 5000
+  const tooStale = await provider.classify('mcp__mempalace__mempalace_search')
+  assert.equal(tooStale.readOnly, false)
+  assert.equal(tooStale.policy, 'fail-closed')
+})

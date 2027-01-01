@@ -1,6 +1,6 @@
 {
   "name": "dsh-hunyi",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "浑仪 dsh 插件：入口指针、MemPalace MCP、写门禁与本地审计",
   "type": "module",
   "main": "index.js",

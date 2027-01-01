@@ -161,7 +161,7 @@ function buildDesiredServer(existing, expectedUrl) {
       enabled: true,
       type: 'http',
       url: expectedUrl,
-      trustToolAnnotations: true,
+      trustToolAnnotations: false,
       ...(existing.timeout === undefined ? { timeout: 30 } : {}),
       ...(existing.headers === undefined ? { headers: {} } : {}),
       ...(existing.disableStandaloneSSE === undefined ? { disableStandaloneSSE: false } : {}),
@@ -184,7 +184,7 @@ function buildDesiredServer(existing, expectedUrl) {
     headers: {},
     timeout: 30,
     disableStandaloneSSE: false,
-    trustToolAnnotations: true,
+    trustToolAnnotations: false,
   }
 }
 
@@ -436,7 +436,28 @@ export function inspectSiyuanAdapter(options = {}) {
       const actual = effectiveApproval(overrides[key])
       return actual !== value.default
     })
-    if (mismatches.length === 0 && expectedEntries.length > 0) {
+    const storedFingerprint = typeof state?.policyFingerprint === 'string'
+      ? state.policyFingerprint
+      : null
+    const currentFingerprint = typeof options.policyFingerprint === 'string'
+      ? options.policyFingerprint
+      : null
+    if (
+      mismatches.length === 0 &&
+      expectedEntries.length > 0 &&
+      storedFingerprint &&
+      currentFingerprint &&
+      storedFingerprint !== currentFingerprint
+    ) {
+      gateStatus = 'stale'
+      gateCheck = {
+        id: 'siyuan-gate',
+        title: '思源智能体写门禁',
+        status: 'warn',
+        message: `思源 approvalPolicy 写门禁策略已过期：本地记录指纹 ${storedFingerprint} 与当前 hub 工具策略 ${currentFingerprint} 不一致（工具清单/只读分类已变化）`,
+        fix: '重新运行 hunyi setup siyuan 预览并更新写门禁；确认工具清单变化符合预期',
+      }
+    } else if (mismatches.length === 0 && expectedEntries.length > 0) {
       const readOnlyCount = expectedEntries.filter(([, value]) => value.default === 'allow').length
       const confirmCount = expectedEntries.filter(([, value]) => value.default === 'confirm').length
       gateStatus = 'active'
@@ -444,7 +465,7 @@ export function inspectSiyuanAdapter(options = {}) {
         id: 'siyuan-gate',
         title: '思源智能体写门禁',
         status: 'ok',
-        message: `approvalPolicy 写门禁已配置：${confirmCount} 个工具 → confirm；${readOnlyCount} 个只读工具 → allow（来自 hub readOnlyHint）；审计通过本地会话目录按需导入（非实时）`,
+        message: `approvalPolicy 写门禁已配置：${confirmCount} 个工具 → confirm；${readOnlyCount} 个只读工具 → allow（来自 hub 工具注解与静态写工具保护）；审计通过本地会话目录按需导入（非实时）`,
       }
     } else {
       gateStatus = 'drifted'
@@ -585,14 +606,24 @@ export async function runSetupSiyuan(options = {}) {
   if (!blockPlan.ok) throw new AdapterError(blockPlan.error)
 
   let readOnlyTools = options.readOnlyTools
-  if (!remove && !Array.isArray(readOnlyTools)) {
-    const { fetchReadOnlyToolNames } = await import('./adapters.js')
-    readOnlyTools = await fetchReadOnlyToolNames({
-      env,
-      hubUrl: options.hubUrl,
-      fetchImpl,
-      hubTimeoutMs: options.hubTimeoutMs,
-    })
+  let policyFingerprint = typeof options.policyFingerprint === 'string' ? options.policyFingerprint : null
+  let policySource = 'explicit'
+  const hubPolicyOptions = {
+    env,
+    hubUrl: options.hubUrl,
+    // 思源内核与 hub 共用 fetchImpl；只有显式指定 hubFetchImpl 或未传 readOnlyTools 时才读取 hub 策略。
+    fetchImpl: options.hubFetchImpl || fetchImpl,
+    hubTimeoutMs: options.hubTimeoutMs,
+  }
+  if (
+    !remove &&
+    (!Array.isArray(readOnlyTools) || options.hubFetchImpl || options.revalidatePolicy === true)
+  ) {
+    const { fetchHubToolPolicy } = await import('./adapters.js')
+    const policy = await fetchHubToolPolicy(hubPolicyOptions)
+    readOnlyTools = policy.readOnlyTools
+    policyFingerprint = policy.fingerprint
+    policySource = 'hub'
   }
 
   let currentCapabilities = Array.isArray(options.capabilities) ? options.capabilities : []
@@ -647,7 +678,7 @@ export async function runSetupSiyuan(options = {}) {
     stdout.write('MemPalace MCP：检测到用户自建的 mempalace 服务（非 hunyi 添加），--remove 将保留它。\n')
   } else if (serverPlan.changed) {
     stdout.write(
-      `MemPalace MCP：${remove ? '移除' : serverPlan.action === 'append' ? '新增' : '更新'} ai.mcp.servers → http ${expectedMcpUrl}（enabled，trustToolAnnotations=true）\n`,
+      `MemPalace MCP：${remove ? '移除' : serverPlan.action === 'append' ? '新增' : '更新'} ai.mcp.servers → http ${expectedMcpUrl}（enabled，trustToolAnnotations=false，授权由 approvalPolicy 显式控制）\n`,
     )
   } else if (remove && !hadServerBefore) {
     stdout.write('MemPalace MCP：不存在，无需移除。\n')
@@ -713,6 +744,16 @@ export async function runSetupSiyuan(options = {}) {
   const latestServers = Array.isArray(latestConf?.ai?.mcp?.servers) ? latestConf.ai.mcp.servers : []
   if (JSON.stringify(latestServers) !== JSON.stringify(currentServers)) {
     throw new AdapterError('思源 ai.mcp.servers 在确认期间被其他进程修改，已中止写入；请重新运行 hunyi setup siyuan')
+  }
+  // 确认后、写入前重新读取 hub 工具策略并校验指纹；变化则拒绝写入旧权限快照。
+  if (!remove && policySource === 'hub') {
+    const { fetchHubToolPolicy } = await import('./adapters.js')
+    const latestPolicy = await fetchHubToolPolicy(hubPolicyOptions)
+    if (policyFingerprint && latestPolicy.fingerprint !== policyFingerprint) {
+      throw new AdapterError(
+        `hub 工具策略在确认期间发生变化（指纹 ${policyFingerprint} → ${latestPolicy.fingerprint}），已中止写入旧权限；请重新运行 hunyi setup siyuan 预览并确认`,
+      )
+    }
   }
 
   const backups = []
@@ -836,6 +877,27 @@ export async function runSetupSiyuan(options = {}) {
     ) {
       throw new AdapterError('写入后读回校验失败：思源 AGENTS.md 托管块内容不一致')
     }
+
+    // 5. 状态文件：纳入同一事务；写入失败由 catch 写失败回执并保留备份/恢复信息。
+    const stateTarget = stateFile(dshHome)
+    try {
+      writeSiyuanState(dshHome, {
+        workspace: paths.workspace,
+        agents: paths.agents,
+        conf: paths.conf,
+        serverName: SIYUAN_SERVER_NAME,
+        serverId: remove ? null : serverId,
+        addedMcpServer: remove ? false : Boolean(previousState?.addedMcpServer || !hadServerBefore),
+        managedOverrideKeys: remove ? [] : finalManagedKeys,
+        policyFingerprint: remove ? null : policyFingerprint,
+        updatedAt: now.toISOString(),
+      })
+    } catch (error) {
+      throw new AdapterError(
+        `思源适配状态文件写入失败（${stateTarget}）：${error?.message || String(error)}；配置已变更，请重新运行 hunyi setup siyuan 或使用备份恢复`,
+      )
+    }
+    actions.push({ id: 'siyuan-state', action: 'write' })
   } catch (error) {
     const failedReceipt = writeReceipt(
       dshHome,
@@ -845,6 +907,7 @@ export async function runSetupSiyuan(options = {}) {
         status: 'failed',
         action: remove ? 'remove' : 'apply',
         target: paths.agents,
+        stateFile: stateFile(dshHome),
         workspace: paths.workspace,
         error: error?.message || String(error),
         actions,
@@ -857,17 +920,6 @@ export async function runSetupSiyuan(options = {}) {
       : ''
     throw new AdapterError(`${error?.message || String(error)}${detail}`)
   }
-
-  writeSiyuanState(dshHome, {
-    workspace: paths.workspace,
-    agents: paths.agents,
-    conf: paths.conf,
-    serverName: SIYUAN_SERVER_NAME,
-    serverId: remove ? null : serverId,
-    addedMcpServer: remove ? false : Boolean(previousState?.addedMcpServer || !hadServerBefore),
-    managedOverrideKeys: remove ? [] : finalManagedKeys,
-    updatedAt: now.toISOString(),
-  })
 
   const receipt = writeReceipt(
     dshHome,
@@ -882,6 +934,7 @@ export async function runSetupSiyuan(options = {}) {
       blockChanged: blockPlan.changed,
       serverChanged: serverPlan.changed,
       approvalChanged: finalApprovalChanged,
+      policyFingerprint: remove ? null : policyFingerprint,
       backups,
       pointerLines: pointerText.split(/\r?\n/).length,
     },
@@ -900,5 +953,6 @@ export async function runSetupSiyuan(options = {}) {
     receipt,
     serverId: remove ? null : serverId,
     managedOverrideCount: finalManagedKeys.length,
+    policyFingerprint: remove ? null : policyFingerprint,
   }
 }

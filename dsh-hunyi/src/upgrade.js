@@ -373,7 +373,7 @@ export async function runUpgrade(options = {}) {
   const yes = Boolean(options.yes)
   const readOnlyOutput = Boolean(options.json) || dryRun
   const hub = hubUrls(env, options.hubUrl)
-  const health = await checkHubHealth({ healthUrl: hub.healthUrl, timeoutMs: 2000, fetchImpl })
+  const health = await checkHubHealth({ healthUrl: hub.healthUrl, timeoutMs: 2000, fetchImpl, env })
   if (!health.ok) throw new ReviewError(`MemPalace hub 不可用（${hub.healthUrl}）：${health.error}`)
 
   let externalAudit = null
@@ -423,7 +423,7 @@ export async function runUpgrade(options = {}) {
     }
   }
   const stats = summarizeAudit(entries)
-  const client = createHubClient({ mcpUrl: hub.mcpUrl, healthUrl: hub.healthUrl, timeoutMs: 60000, fetchImpl })
+  const client = createHubClient({ mcpUrl: hub.mcpUrl, healthUrl: hub.healthUrl, timeoutMs: 60000, fetchImpl, env })
 
   const drawers = {}
   for (const key of ['hunyi/core', 'hunyi/principles', 'hunyi/tools', 'hunyi/projects', 'hunyi/log', 'hunyi/review']) {
@@ -649,9 +649,9 @@ export async function applyUpgradeProposals(options = {}) {
   }
 
   const hub = hubUrls(env, options.hubUrl)
-  const health = await checkHubHealth({ healthUrl: hub.healthUrl, timeoutMs: 2000, fetchImpl })
+  const health = await checkHubHealth({ healthUrl: hub.healthUrl, timeoutMs: 2000, fetchImpl, env })
   if (!health.ok) throw new ReviewError(`MemPalace hub 不可用（${hub.healthUrl}）：${health.error}`)
-  const client = createHubClient({ mcpUrl: hub.mcpUrl, healthUrl: hub.healthUrl, timeoutMs: 60000, fetchImpl })
+  const client = createHubClient({ mcpUrl: hub.mcpUrl, healthUrl: hub.healthUrl, timeoutMs: 60000, fetchImpl, env })
 
   stdout.write(`浑仪升级提案应用（逐项确认；来源：${file}）\n`)
   const results = []

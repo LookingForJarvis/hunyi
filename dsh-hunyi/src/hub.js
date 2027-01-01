@@ -4,6 +4,16 @@
  * 不启动任何 stdio 子进程，不写 palace 数据库。
  */
 import { createHash } from 'node:crypto'
+import {
+  DEFAULT_HUB_SERVICE_NAME,
+  enforceHubUrlPolicy,
+  hubAuthHeaders,
+  hubPolicyFromEnv,
+  isCriticalWriteTool,
+  serviceNameMatches,
+} from './hub-policy.js'
+
+export const MCP_PROTOCOL_VERSION = '2025-06-18'
 
 export class HubError extends Error {
   constructor(message, options = {}) {
@@ -14,26 +24,170 @@ export class HubError extends Error {
   }
 }
 
+function deriveMcpUrl(healthUrl) {
+  try {
+    const url = new URL(String(healthUrl))
+    if (/\/healthz\/?$/.test(url.pathname)) {
+      url.pathname = url.pathname.replace(/\/healthz\/?$/, '/mcp')
+    } else {
+      url.pathname = '/mcp'
+    }
+    url.search = ''
+    url.hash = ''
+    return url.toString()
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 通过 MCP initialize 的 serverInfo.name 验证对端确实是 MemPalace hub，而不是只回 ok 的伪装服务。
+ */
+async function verifyHubIdentity({ mcpUrl, timeoutMs, fetchImpl, headers, expectedServiceName }) {
+  let response
+  try {
+    response = await fetchImpl(mcpUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+        ...headers,
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: MCP_PROTOCOL_VERSION,
+          capabilities: {},
+          clientInfo: { name: 'hunyi', version: '0.2.0' },
+        },
+      }),
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+  } catch (error) {
+    return { ok: false, error: `无法完成 MCP 身份验证（${mcpUrl}）：${error?.message || String(error)}`, code: 'HUB_IDENTITY_UNREACHABLE' }
+  }
+  let bodyText = ''
+  try {
+    bodyText = await response.text()
+  } catch (error) {
+    return { ok: false, error: `读取 MCP 身份验证响应失败：${error?.message || String(error)}`, code: 'HUB_IDENTITY_READ_FAILED' }
+  }
+  if (!response.ok) {
+    return { ok: false, error: `MCP 身份验证请求失败：HTTP ${response.status}`, code: 'HUB_IDENTITY_HTTP_ERROR' }
+  }
+  let message
+  try {
+    message = parseRpcResponse(response, bodyText, 1)
+  } catch (error) {
+    return { ok: false, error: `MCP 身份验证响应无效：${error?.message || String(error)}`, code: 'HUB_IDENTITY_INVALID' }
+  }
+  if (message.error) {
+    return { ok: false, error: `MCP 身份验证失败：${message.error.message || JSON.stringify(message.error)}`, code: 'HUB_IDENTITY_ERROR' }
+  }
+  const serverName = message.result?.serverInfo?.name
+  if (!serviceNameMatches(serverName, expectedServiceName || DEFAULT_HUB_SERVICE_NAME)) {
+    return {
+      ok: false,
+      error: `hub 服务身份不匹配：serverInfo.name=${serverName === undefined ? '缺失' : String(serverName)}（期望 ${expectedServiceName || DEFAULT_HUB_SERVICE_NAME}）`,
+      code: 'HUB_IDENTITY_MISMATCH',
+    }
+  }
+  const protocolVersion = typeof message.result?.protocolVersion === 'string' && message.result.protocolVersion.trim()
+    ? message.result.protocolVersion.trim()
+    : MCP_PROTOCOL_VERSION
+  return { ok: true, service: serverName, protocolVersion }
+}
+
 export async function checkHubHealth({
   healthUrl = 'http://127.0.0.1:8765/healthz',
+  mcpUrl = null,
   timeoutMs = 2000,
   fetchImpl = globalThis.fetch,
+  env = process.env,
+  allowRemote,
+  token,
+  headers,
+  expectedServiceName = DEFAULT_HUB_SERVICE_NAME,
 } = {}) {
+  const envPolicy = hubPolicyFromEnv(env)
+  const effectiveAllowRemote = allowRemote === undefined ? envPolicy.allowRemote : allowRemote === true
+  const effectiveToken = token === undefined ? envPolicy.token : token
+  let policy
+  try {
+    policy = enforceHubUrlPolicy(
+      healthUrl,
+      { allowRemote: effectiveAllowRemote, token: effectiveToken, headers },
+      'hub.healthUrl',
+    )
+  } catch (error) {
+    return { ok: false, error: error?.message || String(error), code: error?.code }
+  }
+  const requestHeaders = hubAuthHeaders({ token: effectiveToken, headers })
+  let body = ''
   try {
     const response = await fetchImpl(healthUrl, {
       method: 'GET',
+      headers: requestHeaders,
       signal: AbortSignal.timeout(timeoutMs),
     })
-    const body = (await response.text()).trim()
+    body = (await response.text()).trim()
     if (!response.ok) {
       return { ok: false, error: `HTTP ${response.status}${body ? `: ${body.slice(0, 120)}` : ''}` }
     }
-    if (body && body !== 'ok') {
-      return { ok: false, error: `healthz 返回异常内容：${body.slice(0, 120)}` }
-    }
-    return { ok: true, body: body || 'ok' }
   } catch (error) {
     return { ok: false, error: error?.message || String(error) }
+  }
+  if (!body) {
+    return { ok: false, error: 'healthz 返回空正文，无法验证服务身份', code: 'HUB_HEALTH_EMPTY' }
+  }
+  let bodyIdentity = null
+  if (body !== 'ok') {
+    let parsed
+    try {
+      parsed = JSON.parse(body)
+    } catch {
+      return { ok: false, error: `healthz 返回异常内容：${body.slice(0, 120)}`, code: 'HUB_HEALTH_INVALID' }
+    }
+    const okFlag = parsed && typeof parsed === 'object' && (parsed.ok === true || parsed.status === 'ok' || parsed.status === 'healthy')
+    const declared = parsed && typeof parsed === 'object'
+      ? (parsed.service ?? parsed.name ?? parsed.server ?? parsed.serverInfo?.name)
+      : undefined
+    if (declared !== undefined && !serviceNameMatches(declared, expectedServiceName)) {
+      return { ok: false, error: `healthz 声明的服务身份不匹配：${String(declared)}`, code: 'HUB_IDENTITY_MISMATCH' }
+    }
+    if (!okFlag) {
+      return { ok: false, error: `healthz 返回异常内容：${body.slice(0, 120)}`, code: 'HUB_HEALTH_INVALID' }
+    }
+    bodyIdentity = declared ?? null
+  } else if (policy.remote) {
+    return { ok: false, error: '远程 hub 的 healthz 必须返回可验证身份的 JSON，不能只返回 ok', code: 'HUB_HEALTH_WEAK' }
+  }
+
+  const derivedMcpUrl = mcpUrl || deriveMcpUrl(healthUrl)
+  if (!derivedMcpUrl) {
+    return { ok: false, error: `无法从 healthUrl 推导 MCP 地址：${healthUrl}`, code: 'HUB_URL_INVALID' }
+  }
+  try {
+    enforceHubUrlPolicy(derivedMcpUrl, { allowRemote: effectiveAllowRemote, token: effectiveToken, headers }, 'hub.mcpUrl')
+  } catch (error) {
+    return { ok: false, error: error?.message || String(error), code: error?.code }
+  }
+  const identity = await verifyHubIdentity({
+    mcpUrl: derivedMcpUrl,
+    timeoutMs,
+    fetchImpl,
+    headers: requestHeaders,
+    expectedServiceName,
+  })
+  if (!identity.ok) return identity
+  return {
+    ok: true,
+    body,
+    service: identity.service,
+    bodyIdentity,
+    protocolVersion: identity.protocolVersion,
   }
 }
 
@@ -97,9 +251,24 @@ export function createHubClient(options = {}) {
   const healthUrl = options.healthUrl || 'http://127.0.0.1:8765/healthz'
   const timeoutMs = options.timeoutMs ?? 2000
   const fetchImpl = options.fetchImpl ?? globalThis.fetch
+  const env = options.env || process.env
+  const envPolicy = hubPolicyFromEnv(env)
+  const allowRemote = options.allowRemote === undefined ? envPolicy.allowRemote : options.allowRemote === true
+  const token = options.token === undefined ? envPolicy.token : options.token
+  const expectedServiceName = options.expectedServiceName || DEFAULT_HUB_SERVICE_NAME
+  const extraHeaders = options.headers && typeof options.headers === 'object' ? options.headers : {}
+
+  try {
+    enforceHubUrlPolicy(mcpUrl, { allowRemote, token, headers: extraHeaders }, 'hub.mcpUrl')
+    enforceHubUrlPolicy(healthUrl, { allowRemote, token, headers: extraHeaders }, 'hub.healthUrl')
+  } catch (error) {
+    throw new HubError(error?.message || String(error), { code: error?.code, cause: error })
+  }
+  const authHeaders = hubAuthHeaders({ token, headers: extraHeaders })
 
   let nextId = 1
   let sessionId = null
+  let protocolVersion = null
   let initialized = false
   let initializing = null
 
@@ -107,7 +276,9 @@ export function createHubClient(options = {}) {
     return {
       'Content-Type': 'application/json',
       Accept: 'application/json, text/event-stream',
+      ...authHeaders,
       ...(sessionId ? { 'mcp-session-id': sessionId } : {}),
+      ...(protocolVersion ? { 'MCP-Protocol-Version': protocolVersion } : {}),
       ...extra,
     }
   }
@@ -160,12 +331,26 @@ export function createHubClient(options = {}) {
   }
 
   async function initialize() {
+    protocolVersion = null
     const result = await sendRequest('initialize', {
-      protocolVersion: '2025-06-18',
+      protocolVersion: MCP_PROTOCOL_VERSION,
       capabilities: {},
-      clientInfo: { name: 'hunyi', version: '0.1.0' },
+      clientInfo: { name: 'hunyi', version: '0.2.0' },
     })
-    // MCP 生命周期要求初始化后发送 initialized 通知；失败时不影响无状态 hub 的后续读取。
+    // 校验对端身份：只接受声明为 MemPalace hub 的 MCP 服务，避免直连伪装服务读取工具清单。
+    const serverName = result?.serverInfo?.name
+    if (!serviceNameMatches(serverName, expectedServiceName)) {
+      throw new HubError(
+        `hub 服务身份不匹配：serverInfo.name=${serverName === undefined ? '缺失' : String(serverName)}（期望 ${expectedServiceName}）`,
+        { code: 'HUB_IDENTITY_MISMATCH' },
+      )
+    }
+    // 使用 initialize 实际协商的版本，而不是永远硬编码请求版本。
+    protocolVersion = typeof result?.protocolVersion === 'string' && result.protocolVersion.trim()
+      ? result.protocolVersion.trim()
+      : MCP_PROTOCOL_VERSION
+    // MCP 生命周期要求初始化后发送 initialized 通知（携带协商后的协议版本头）；
+    // 失败时不影响无状态 hub 的后续读取。
     try {
       const { response } = await postRaw({ jsonrpc: '2.0', method: 'notifications/initialized' })
       if (!response.ok && response.status !== 202 && response.status !== 204) {
@@ -201,6 +386,7 @@ export function createHubClient(options = {}) {
       // 服务端重启后旧 session 会失效；只对只读请求重试，写调用结果不明时不自动重试。
       if (sessionId && error instanceof HubError && error.status === 404) {
         sessionId = null
+        protocolVersion = null
         initialized = false
         if (!retryOnSessionExpired) {
           throw new HubError(
@@ -219,7 +405,16 @@ export function createHubClient(options = {}) {
     mcpUrl,
     healthUrl,
     timeoutMs,
-    health: () => checkHubHealth({ healthUrl, timeoutMs, fetchImpl }),
+    health: () => checkHubHealth({
+      healthUrl,
+      mcpUrl,
+      timeoutMs,
+      fetchImpl,
+      env,
+      allowRemote,
+      token,
+      headers: extraHeaders,
+    }),
 
     async listTools() {
       const result = await request('tools/list', {})
@@ -251,6 +446,7 @@ export function buildWhitelist(tools, options = {}) {
 
   const readOnly = new Set([`${prefix}load_tools`])
   const write = new Set()
+  const seen = new Map()
   let skipped = 0
 
   for (const tool of tools) {
@@ -258,13 +454,39 @@ export function buildWhitelist(tools, options = {}) {
       skipped += 1
       continue
     }
-    const fullName = `${prefix}${tool.name}`
-    if (tool.annotations && tool.annotations.readOnlyHint === true) {
+    const rawName = tool.name.trim()
+    const readOnlyHint = tool.annotations && tool.annotations.readOnlyHint === true
+    if (!seen.has(rawName)) seen.set(rawName, [])
+    seen.get(rawName).push(readOnlyHint)
+  }
+
+  const conflicts = []
+  for (const [rawName, hints] of seen.entries()) {
+    const distinct = new Set(hints)
+    if (distinct.size > 1) {
+      conflicts.push(rawName)
+      continue
+    }
+    const fullName = `${prefix}${rawName}`
+    // 关键写工具独立于 readOnlyHint 强制归入写入集合；任何情况下都不允许双集合重叠。
+    const declaredReadOnly = hints[0] === true && !isCriticalWriteTool(rawName)
+    if (declaredReadOnly) {
       readOnly.add(fullName)
     } else {
       write.add(fullName)
+      readOnly.delete(fullName)
     }
   }
+
+  if (conflicts.length > 0) {
+    readOnly.clear()
+    write.clear()
+    throw new HubError(
+      `tools/list 包含重复名称且 readOnlyHint 冲突：${conflicts.sort().join('、')}；拒绝更新白名单`,
+      { code: 'WHITELIST_CONFLICT' },
+    )
+  }
+  for (const name of write) readOnly.delete(name)
 
   const readOnlyNames = [...readOnly].sort()
   const writeNames = [...write].sort()
@@ -277,7 +499,7 @@ export function buildWhitelist(tools, options = {}) {
     prefix,
     version,
     fetchedAt,
-    allCount: readOnlyNames.length + writeNames.length - 1 + skipped,
+    allCount: readOnlyNames.length + writeNames.length - 1 + skipped + (conflicts.length > 0 ? conflicts.length : 0),
     readOnlyCount: readOnlyNames.length,
     writeCount: writeNames.length,
     skippedCount: skipped,

@@ -3,6 +3,8 @@
  * 与 index.js 的 Schemastery schema 保持同一组默认值，便于核心逻辑独立测试。
  */
 
+import { enforceHubUrlPolicy, hubPolicyFromEnv } from './hub-policy.js'
+
 export const POINTER_TEXT = [
   '## 浑仪',
   '规则与状态以 MemPalace `hunyi/*` 为唯一事实源；需要时先读 `hunyi/core`，按索引渐进展开。',
@@ -23,6 +25,8 @@ export const DEFAULT_CONFIG = Object.freeze({
     timeoutMs: 2000,
     whitelistTtlMs: 300000,
     whitelistRetryMs: 5000,
+    allowRemote: false,
+    token: '',
   }),
   gate: Object.freeze({
     enabled: true,
@@ -70,14 +74,27 @@ function readSection(raw, key) {
  * @param {unknown} raw 用户/宿主传入的配置
  * @returns 规范化后的配置
  */
-export function normalizeConfig(raw = {}) {
+export function normalizeConfig(raw = {}, options = {}) {
   if (raw === undefined || raw === null) raw = {}
   if (!isObject(raw)) throw new TypeError('浑仪配置必须是对象')
+  const env = options.env || process.env
+  const envPolicy = hubPolicyFromEnv(env)
 
   const pointerRaw = readSection(raw, 'pointer')
   const hubRaw = readSection(raw, 'hub')
   const gateRaw = readSection(raw, 'gate')
   const auditRaw = readSection(raw, 'audit')
+
+  const configAllowRemote = readBool(
+    hubRaw.allowRemote,
+    DEFAULT_CONFIG.hub.allowRemote,
+    'hub.allowRemote',
+  )
+  // 环境变量显式开启远程连接时优先于配置默认值；配置 true 也可单独生效。
+  const allowRemote = envPolicy.allowRemote || configAllowRemote
+  const tokenRaw = readString(hubRaw.token, '', 'hub.token')
+  const configToken = tokenRaw.trim()
+  const token = configToken || envPolicy.token
 
   const config = {
     enabled: readBool(raw.enabled, DEFAULT_CONFIG.enabled, 'enabled'),
@@ -105,6 +122,8 @@ export function normalizeConfig(raw = {}) {
         'hub.whitelistRetryMs',
         { min: 0, max: 600000 },
       ),
+      allowRemote,
+      token,
     },
     gate: {
       enabled: readBool(gateRaw.enabled, DEFAULT_CONFIG.gate.enabled, 'gate.enabled'),
@@ -117,11 +136,13 @@ export function normalizeConfig(raw = {}) {
   }
 
   if (!config.pointer.name.trim()) throw new Error('pointer.name 不能为空')
-  if (!config.hub.mcpUrl.startsWith('http://') && !config.hub.mcpUrl.startsWith('https://')) {
-    throw new Error('hub.mcpUrl 必须是 http(s) 地址')
-  }
-  if (!config.hub.healthUrl.startsWith('http://') && !config.hub.healthUrl.startsWith('https://')) {
-    throw new Error('hub.healthUrl 必须是 http(s) 地址')
+  try {
+    enforceHubUrlPolicy(config.hub.mcpUrl, { allowRemote, token }, 'hub.mcpUrl')
+    enforceHubUrlPolicy(config.hub.healthUrl, { allowRemote, token }, 'hub.healthUrl')
+  } catch (error) {
+    const wrapped = new Error(error?.message || String(error))
+    wrapped.code = error?.code
+    throw wrapped
   }
   if (!config.gate.targetPrefix.endsWith('__')) {
     throw new Error('gate.targetPrefix 应以 "__" 结尾，例如 mcp__mempalace__')

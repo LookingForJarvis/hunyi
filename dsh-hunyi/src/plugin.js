@@ -24,7 +24,8 @@ function writeWhitelistCache(stateDir, entry, logger) {
  * 任何对外部 hub 的访问都是非阻塞的；hub 离线不应阻止宿主启动。
  */
 export function applyHunyiPlugin(ctx, rawConfig = {}, deps = {}) {
-  const config = normalizeConfig(rawConfig)
+  const env = deps.env || process.env
+  const config = normalizeConfig(rawConfig, { env })
   if (!config.enabled) return null
 
   const logger = deps.logger || ctx.logger || console
@@ -35,6 +36,9 @@ export function applyHunyiPlugin(ctx, rawConfig = {}, deps = {}) {
     mcpUrl: config.hub.mcpUrl,
     healthUrl: config.hub.healthUrl,
     timeoutMs: config.hub.timeoutMs,
+    env,
+    allowRemote: config.hub.allowRemote,
+    token: config.hub.token,
   })
 
   const whitelist = deps.whitelist || new WhitelistProvider({

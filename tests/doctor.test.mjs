@@ -12,7 +12,7 @@ import {
   runDoctor,
 } from '../dsh-hunyi/src/doctor.js'
 import { buildWhitelist } from '../dsh-hunyi/src/hub.js'
-import { opencodePaths, renderManagedBlock } from '../dsh-hunyi/src/adapters.js'
+import { buildOpenCodeGateRules, opencodePaths, renderManagedBlock } from '../dsh-hunyi/src/adapters.js'
 import { whitelistCachePath } from '../dsh-hunyi/src/paths.js'
 
 const WRITERS = { available: true, hubCount: 1, stdioCount: 0, ok: true }
@@ -35,7 +35,7 @@ function createMockFetch() {
       return new Response(JSON.stringify({
         jsonrpc: '2.0',
         id: message.id,
-        result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'mock' } },
+        result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'mempalace' } },
       }), { status: 200, headers: { 'content-type': 'application/json' } })
     }
     if (message.method === 'notifications/initialized') {
@@ -202,4 +202,65 @@ test('runDoctor 检测多写者冲突并在适配器清单中按实际配置声�
   assert.equal(opencode.status, 'partial')
   assert.deepEqual(opencode.capabilities, ['inject'])
   assert.ok(opencode.pending.includes('mcp'))
+})
+
+test('H-04 doctor 报告 OpenCode 写门禁策略过期（stale）', async () => {
+  const temp = mkdtempSync(path.join(os.tmpdir(), 'hunyi-doctor-stale-'))
+  const dshHome = path.join(temp, 'dsh-home')
+  createFakeProfile(dshHome)
+  const { fetchImpl } = createMockFetch()
+  const env = { DSH_HOME: dshHome, HOME: temp }
+  const paths = opencodePaths(env)
+  mkdirSync(paths.dir, { recursive: true })
+  const rules = buildOpenCodeGateRules(['mempalace_search', 'mempalace_status'])
+  writeFileSync(paths.configJson, `${JSON.stringify({
+    mcp: { servers: { mempalace: { type: 'remote', url: 'http://127.0.0.1:8765/mcp' } } },
+    permissions: rules,
+  }, null, 2)}\n`)
+  writeFileSync(paths.agents, `# rules\n\n${renderManagedBlock()}\n`)
+  const stateFile = path.join(dshHome, 'hunyi', 'state', 'opencode-gate.json')
+  mkdirSync(path.dirname(stateFile), { recursive: true })
+  writeFileSync(stateFile, JSON.stringify({
+    serverName: 'mempalace',
+    managedRules: rules,
+    policyFingerprint: 'oldfingerprint',
+  }))
+
+  const report = await runDoctor({
+    env,
+    dshCli: null,
+    fetchImpl,
+    hubUrl: 'http://127.0.0.1:8765',
+    auditDir: path.join(temp, 'audit'),
+    writerInspection: WRITERS,
+    now: new Date(2026, 0, 15, 12, 0, 0),
+  })
+  const gateCheck = report.checks.find((check) => check.id === 'opencode-gate')
+  assert.ok(gateCheck)
+  assert.equal(gateCheck.status, 'warn')
+  assert.match(gateCheck.message, /策略已过期/)
+  const adapterCheck = report.checks.find((check) => check.id === 'opencode-adapter')
+  assert.equal(adapterCheck.status, 'warn')
+})
+
+test('H-02 doctor 对非法 hub 地址策略给出结构化失败而非崩溃', async () => {
+  const temp = mkdtempSync(path.join(os.tmpdir(), 'hunyi-doctor-policy-'))
+  const dshHome = path.join(temp, 'dsh-home')
+  createFakeProfile(dshHome)
+  const { fetchImpl } = createMockFetch()
+  const report = await runDoctor({
+    env: { DSH_HOME: dshHome, HOME: temp, HUNYI_HUB_URL: 'http://example.com:8765' },
+    dshCli: null,
+    fetchImpl,
+    auditDir: path.join(temp, 'audit'),
+    writerInspection: WRITERS,
+    now: new Date(2026, 0, 15, 12, 0, 0),
+  })
+  const hubCheck = report.checks.find((check) => check.id === 'hub')
+  assert.equal(hubCheck.status, 'fail')
+  assert.match(hubCheck.message, /hub 地址策略拒绝/)
+  assert.match(hubCheck.message, /默认只允许本机 loopback/)
+  const opencode = report.checks.find((check) => check.id === 'opencode-adapter')
+  assert.equal(opencode.status, 'warn')
+  assert.match(opencode.message, /hub 地址策略无效/)
 })

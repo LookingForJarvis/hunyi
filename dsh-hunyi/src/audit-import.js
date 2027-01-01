@@ -5,13 +5,26 @@
  * 只保留：时间、agent、session、工具名、读写类别、门禁映射、结果、耗时、目标 key。
  * 绝不写入工具参数、命令、对话正文或结果文本。
  */
-import { appendFileSync, chmodSync, existsSync, readdirSync, readFileSync, unlinkSync } from 'node:fs'
+import {
+  appendFileSync,
+  chmodSync,
+  closeSync,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
 import { auditErrorMarkerPath, monthKey, sanitizeAuditEntry } from './audit.js'
 import { ensurePrivateDir, writePrivateFile } from './fs-util.js'
-import { resolveAuditDirForCli, resolveDshHome } from './paths.js'
+import { hunyiStateDir, resolveAuditDirForCli, resolveDshHome } from './paths.js'
 import { siyuanPaths } from './siyuan.js'
 
 export class AuditImportError extends Error {
@@ -393,14 +406,105 @@ export function readImportedEntryIds(dshHome, options = {}) {
   return ids
 }
 
+const LOCK_RETRY_MS = 20
+const LOCK_TIMEOUT_MS = 10000
+const LOCK_STALE_MS = 60000
+
+function sleepSync(ms) {
+  const buffer = new SharedArrayBuffer(4)
+  Atomics.wait(new Int32Array(buffer), 0, 0, Math.max(1, ms))
+}
+
+export function auditImportLockPath(dshHome) {
+  return path.join(hunyiStateDir(dshHome), 'audit-import.lock')
+}
+
 /**
- * 导入外部会话元数据到本地审计 JSONL；按 entryId 幂等去重。
+ * 跨进程互斥锁：使用排他创建锁文件（wx）串行化外部审计去重 + 追加。
+ * 进程崩溃遗留的锁超过 staleMs 后会被视为失效并清理。
  */
-/**
- * 把已构造好的外部审计元数据条目按月份追加到本地审计目录（0600/0700）。
- * 失败时写 audit-error marker 并抛出 AuditImportError。
- */
-export function appendAuditEntries(dshHome, entries, options = {}) {
+export function withAuditImportLock(dshHome, fn, options = {}) {
+  const lockPath = options.lockPath || auditImportLockPath(dshHome)
+  const stateDir = path.dirname(lockPath)
+  const timeoutMs = options.lockTimeoutMs ?? LOCK_TIMEOUT_MS
+  const staleMs = options.lockStaleMs ?? LOCK_STALE_MS
+  const retryMs = options.lockRetryMs ?? LOCK_RETRY_MS
+  ensurePrivateDir(stateDir)
+  const deadline = Date.now() + timeoutMs
+  let fd = null
+  let lockIdentity = null
+  while (fd === null) {
+    try {
+      fd = openSync(lockPath, 'wx', 0o600)
+      try {
+        const stat = fstatSync(fd)
+        lockIdentity = { dev: stat.dev, ino: stat.ino }
+      } catch {
+        lockIdentity = null
+      }
+      try {
+        writeFileSync(fd, `${JSON.stringify({ pid: process.pid, at: new Date().toISOString() })}\n`)
+      } catch {
+        // 锁归属信息写入失败不影响互斥本身。
+      }
+      try {
+        chmodSync(lockPath, 0o600)
+      } catch {
+        // ignore chmod failure
+      }
+      break
+    } catch (error) {
+      if (error?.code !== 'EEXIST') {
+        throw new AuditImportError(`无法创建审计导入锁（${lockPath}）：${error?.message || String(error)}`)
+      }
+      let stale = false
+      let staleIdentity = null
+      try {
+        const stat = statSync(lockPath)
+        stale = Date.now() - stat.mtimeMs > staleMs
+        if (stale) staleIdentity = { dev: stat.dev, ino: stat.ino }
+      } catch {
+        // 锁刚被释放时继续重试。
+      }
+      if (stale) {
+        try {
+          // 只清理同一 inode 的过期锁，避免误删其他进程刚获取的新锁。
+          const current = lstatSync(lockPath)
+          if (current.dev === staleIdentity.dev && current.ino === staleIdentity.ino) {
+            unlinkSync(lockPath)
+          }
+          continue
+        } catch {
+          // 其他进程同时清理或释放，继续重试。
+        }
+      }
+      if (Date.now() >= deadline) {
+        throw new AuditImportError(`等待审计导入锁超时（${lockPath}）；请稍后重试或检查是否有其他导入进程卡住`)
+      }
+      sleepSync(retryMs)
+    }
+  }
+  try {
+    return fn()
+  } finally {
+    try {
+      closeSync(fd)
+    } catch {
+      // ignore close failure
+    }
+    try {
+      // 释放前核对 inode，确保不会误删已由其他进程重新创建的锁文件。
+      const current = lstatSync(lockPath)
+      if (!lockIdentity || (current.dev === lockIdentity.dev && current.ino === lockIdentity.ino)) {
+        unlinkSync(lockPath)
+      }
+    } catch {
+      // 锁已被清理时不报错
+    }
+  }
+}
+
+function appendAuditEntriesUnlocked(dshHome, entries, options = {}) {
   const env = options.env || process.env
   const now = options.now || new Date()
   const logDir = options.logDir || resolveAuditDirForCli({
@@ -412,7 +516,7 @@ export function appendAuditEntries(dshHome, entries, options = {}) {
   })
   const files = []
   if (!Array.isArray(entries) || entries.length === 0) {
-    return { files, file: null, logDir }
+    return { files, file: null, logDir, skipped: 0 }
   }
   const validEntries = []
   let skipped = 0
@@ -471,6 +575,62 @@ export function appendAuditEntries(dshHome, entries, options = {}) {
   return { files, file: files[0] || null, logDir, skipped }
 }
 
+function readEntryIdsForOptions(dshHome, options = {}) {
+  return readImportedEntryIds(dshHome, {
+    env: options.env,
+    auditDir: options.auditDir,
+    auditDirConfig: options.auditDirConfig,
+    profile: options.profile,
+  })
+}
+
+function filterByEntryIds(dshHome, entries, options = {}, preloaded = null) {
+  const dedupe = options.dedupe !== false
+  const seen = dedupe ? new Set(preloaded || readEntryIdsForOptions(dshHome, options)) : new Set()
+  const fresh = []
+  let skipped = 0
+  for (const entry of entries) {
+    const id = entry && typeof entry === 'object' ? entry.entryId : undefined
+    if (typeof id === 'string' && id) {
+      if (seen.has(id)) {
+        skipped += 1
+        continue
+      }
+      seen.add(id)
+    }
+    fresh.push(entry)
+  }
+  return { fresh, skipped, seen }
+}
+
+/**
+ * 把已构造好的外部审计元数据条目按月份追加到本地审计目录（0600/0700）。
+ * 写入前在跨进程锁内重读 entryId 去重并二次校验；失败时写 audit-error marker 并抛出 AuditImportError。
+ */
+export function appendAuditEntries(dshHome, entries, options = {}) {
+  return withAuditImportLock(
+    dshHome,
+    () => {
+      let selected = Array.isArray(entries) ? entries : []
+      let duplicateSkipped = 0
+      if (selected.length > 0 && options.dedupe !== false) {
+        const first = filterByEntryIds(dshHome, selected, options)
+        selected = first.fresh
+        duplicateSkipped += first.skipped
+        if (selected.length > 0) {
+          // 二次校验：追加前再次读取磁盘 entryId，避免其他进程/旧版本已写入相同记录。
+          const second = filterByEntryIds(dshHome, selected, options)
+          selected = second.fresh
+          duplicateSkipped += second.skipped
+        }
+      }
+      const result = appendAuditEntriesUnlocked(dshHome, selected, options)
+      return { ...result, skipped: (result.skipped || 0) + duplicateSkipped }
+    },
+    options,
+  )
+}
+
 export async function importExternalAudit(options = {}) {
   const env = options.env || process.env
   const dshHome = options.dshHome || resolveDshHome(env)
@@ -488,40 +648,60 @@ export async function importExternalAudit(options = {}) {
     profile: options.profile,
   })
   const collected = await collectExternalAuditEntries({ ...options, env, now, days, source })
-  const existing = options.dedupe === false
-    ? new Set()
-    : readImportedEntryIds(dshHome, {
-        env,
-        auditDir: options.auditDir,
-        auditDirConfig: options.auditDirConfig,
-        profile: options.profile,
-      })
-  const fresh = []
+  const allEntries = [...collected.opencode.entries, ...collected.siyuan.entries]
   const counts = { opencode: 0, siyuan: 0 }
   let skipped = 0
-  for (const item of [...collected.opencode.entries, ...collected.siyuan.entries]) {
-    if (existing.has(item.entryId)) {
-      skipped += 1
-      continue
-    }
-    existing.add(item.entryId)
-    counts[item.agent] += 1
-    fresh.push(item)
-  }
-  fresh.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts))
+  let fresh = []
   let file = null
   let files = []
-  if (fresh.length > 0 && options.write !== false) {
-    const appended = appendAuditEntries(dshHome, fresh, {
-      env,
-      now,
-      profile: options.profile,
-      auditDir: options.auditDir,
-      auditDirConfig: options.auditDirConfig,
-      logDir,
-    })
-    files = appended.files
-    file = appended.file
+  const dedupeOptions = {
+    env,
+    auditDir: options.auditDir,
+    auditDirConfig: options.auditDirConfig,
+    profile: options.profile,
+    dedupe: options.dedupe,
+  }
+  if (options.write !== false) {
+    const locked = withAuditImportLock(
+      dshHome,
+      () => {
+        // 锁内重读已有 entryId，避免并发进程同时读取旧状态后重复追加。
+        const first = filterByEntryIds(dshHome, allEntries, dedupeOptions)
+        let selected = first.fresh
+        let localSkipped = first.skipped
+        if (selected.length > 0) {
+          // 追加前二次校验：再次读取磁盘 entryId。
+          const second = filterByEntryIds(dshHome, selected, dedupeOptions)
+          selected = second.fresh
+          localSkipped += second.skipped
+        }
+        let appended = { files: [], file: null, logDir }
+        if (selected.length > 0) {
+          appended = appendAuditEntriesUnlocked(dshHome, selected, {
+            env,
+            now,
+            profile: options.profile,
+            auditDir: options.auditDir,
+            auditDirConfig: options.auditDirConfig,
+            logDir,
+          })
+        }
+        return { selected, skipped: localSkipped, appended }
+      },
+      options,
+    )
+    fresh = locked.selected
+    skipped = locked.skipped
+    files = locked.appended.files
+    file = locked.appended.file
+  } else {
+    const preview = filterByEntryIds(dshHome, allEntries, dedupeOptions)
+    fresh = preview.fresh
+    skipped = preview.skipped
+  }
+  fresh.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts))
+  for (const item of fresh) {
+    if (Object.prototype.hasOwnProperty.call(counts, item.agent)) counts[item.agent] += 1
   }
   return {
     imported: counts,

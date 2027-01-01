@@ -62,7 +62,7 @@ export function createMockHub(options = {}) {
       return makeResponse({
         jsonrpc: '2.0',
         id: message.id,
-        result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'mock' } },
+        result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'mempalace' } },
       })
     }
     if (message.method === 'notifications/initialized') {
@@ -178,6 +178,57 @@ export function createMockHub(options = {}) {
     calls,
     setHealthy(value) {
       healthy = value
+    },
+  }
+}
+
+/**
+ * 仅提供 healthz + MCP initialize/tools/list 的可变策略 hub stub，
+ * 用于工具策略指纹与确认后重读测试。
+ */
+export function createPolicyHubFetch(initialTools = []) {
+  let tools = initialTools
+  const calls = { health: 0, initialize: 0, list: 0 }
+  const fetchImpl = async (url, init = {}) => {
+    const target = String(url)
+    if (target.endsWith('/healthz')) {
+      calls.health += 1
+      return new Response('ok', {
+        status: 200,
+        headers: { 'content-type': 'text/plain' },
+      })
+    }
+    const message = JSON.parse(init.body)
+    if (message.method === 'initialize') {
+      calls.initialize += 1
+      return makeResponse({
+        jsonrpc: '2.0',
+        id: message.id,
+        result: {
+          protocolVersion: '2025-06-18',
+          capabilities: { tools: {} },
+          serverInfo: { name: 'mempalace' },
+        },
+      })
+    }
+    if (message.method === 'notifications/initialized') {
+      return new Response(null, { status: 202 })
+    }
+    if (message.method === 'tools/list') {
+      calls.list += 1
+      return makeResponse({
+        jsonrpc: '2.0',
+        id: message.id,
+        result: { tools },
+      })
+    }
+    throw new Error(`unexpected hub method ${message.method}`)
+  }
+  return {
+    fetchImpl,
+    calls,
+    setTools(next) {
+      tools = next
     },
   }
 }

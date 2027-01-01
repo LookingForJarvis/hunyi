@@ -1,6 +1,6 @@
 # 浑仪 · 工具注册表（hunyi/tools）
 
-> 逻辑 key：`hunyi/tools` · v0.2
+> 逻辑 key：`hunyi/tools` · v0.3
 
 > 运行时工具事实源（SSOT）。AI 工具、Skill、MCP 与本地工具同表并列；所有工具在思源笔记维护一份文档，AI 工具与本地工具归一到思源 `/概念笔记(N)/工具` 目录下分类存放、渐进式展开。
 > **思源笔记本身也是一个工具**：总体指导原则为《思源笔记框架》（`/主题知识(K)/工作流与信息流/流程库/思源笔记框架`），渐进式展开供 AI 查阅；浑仪规则以此为定义基础。思源负责人类阅读与素材沉淀，运行时规则与状态以 MemPalace 为准。
@@ -101,10 +101,10 @@
 - 链接：https://github.com/MemPalace/mempalace
 - 文档：/概念笔记(N)/工具/MCP 服务/MemPalace
 - 初始化：`uv tool install mempalace`；由本机 launchd/LaunchAgent 托管单写者 hub（`mempalace serve --host 127.0.0.1 --port 8765`）
-- 自检：`curl http://127.0.0.1:8765/healthz` 返回 `ok`
+- 自检：`curl http://127.0.0.1:8765/healthz` 返回 `ok`，并由 `hunyi doctor` 校验 MCP `serverInfo.name=mempalace`
 - 恢复：hub 异常时重启本机 hub 的 LaunchAgent；禁止另起第二个 stdio 写者
-- 个人偏好：所有客户端统一连接本机 HTTP hub；palace 与 KG 只由单写者维护
-- 升级：升级 `mempalace` 后重启 hub 并运行 `hunyi doctor` 检查工具清单与白名单版本
+- 个人偏好：所有客户端统一连接本机 HTTP hub（默认仅 loopback；远程需显式启用 + HTTPS + 认证令牌）；palace 与 KG 只由单写者维护
+- 升级：升级 `mempalace` 后重启 hub 并运行 `hunyi doctor` 检查工具清单、白名单版本与适配器策略指纹
 - 备注：浑仪 SSOT；dsh 通过插件连接，OpenCode/思源通过薄适配器接入
 - 来源：设计 /项目/浑仪 · 项目agent 构建/personal-toolbox
 

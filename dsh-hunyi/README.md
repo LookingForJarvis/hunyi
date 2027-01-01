@@ -2,7 +2,7 @@
 
 浑仪的 dsh 插件（主载体与总装配器）：注入薄入口指针、装配 MemPalace MCP 客户端、提供写门禁与本地审计。
 
-> v0.1：已实现插件运行时、`hunyi install`（从零一条命令安装，含缺失 MemPalace 时自动安装与启动 hub）、`hunyi init`（只补缺失种子）、`hunyi setup opencode` / `hunyi setup siyuan`（托管块 + 原生权限写门禁适配）、`hunyi sync siyuan`（含工具文档回写）、`hunyi audit import`、`hunyi review`、`hunyi tools` / `projects` / `principles` 只读体检、`hunyi upgrade`（含 `--json` / `--proposals` / `apply`）、`hunyi dashboard`、`hunyi schedule`、`hunyi doctor`（含 `--probe` / `--apply`）/ `help`。规则正文不存放在本包，运行时以 MemPalace `hunyi/*` 为唯一事实源。
+> v0.2（安全加固与一致性版本）。已实现插件运行时、`hunyi install`（从零一条命令安装，含缺失 MemPalace 时自动安装与启动 hub）、`hunyi init`（只补缺失种子）、`hunyi setup opencode` / `hunyi setup siyuan`（托管块 + 原生权限写门禁适配）、`hunyi sync siyuan`（含工具文档回写）、`hunyi audit import`、`hunyi review`、`hunyi tools` / `projects` / `principles` 只读体检、`hunyi upgrade`（含 `--json` / `--proposals` / `apply`）、`hunyi dashboard`、`hunyi schedule`、`hunyi doctor`（含 `--probe` / `--apply`）/ `help`。规则正文不存放在本包，运行时以 MemPalace `hunyi/*` 为唯一事实源。
 
 ## 安装
 
@@ -49,8 +49,9 @@ dsh plugin --profile desktop remove dsh-hunyi
 ### OpenCode 托管块与写门禁适配
 
 - 在 OpenCode `AGENTS.md` 中维护 `<!-- hunyi:begin -->` / `<!-- hunyi:end -->` 之间的 ≤5 行入口指针。
-- 在 `opencode.json` / `opencode.jsonc` 中补齐/更新 `mcp.servers.mempalace`（remote），并在 `permissions` 末尾追加受管写门禁规则：`mempalace_* → ask`，按 hub `readOnlyHint` 为只读工具追加 `allow`（保留用户已有规则与其他配置字段）。JSONC 采用局部改写，保留其余注释；被改写字段内部注释会规范化。
+- 在 `opencode.json` / `opencode.jsonc` 中补齐/更新 `mcp.servers.mempalace`（remote），并在 `permissions` 末尾追加受管写门禁规则：`mempalace_* → ask`，按经安全分类的 hub 只读工具名单追加 `allow`（保留用户已有规则与其他配置字段）。JSONC 采用局部改写，保留其余注释；被改写字段内部注释会规范化。确认后、写入前会重读 hub 工具策略，策略指纹变化则中止；`$DSH_HOME/hunyi/state/opencode-gate.json` 记录 `policyFingerprint`。
 - 在 `~/.config/opencode/commands/hunyi.md` 维护带 `hunyi:managed` 标记的 `/hunyi` 斜杠命令（入口路由，不复制规则正文）。
+- 策略指纹变化（工具清单或只读注解更新）后，`hunyi doctor` 将写门禁标记为 `stale`，提示重新运行 `hunyi setup opencode`。
 - 能力：`inject + mcp + gate + audit`；审计通过 `hunyi audit import` 从本地 OpenCode SQLite 会话库按需导入元数据（非实时钩子）。
 
 ```bash
@@ -72,8 +73,9 @@ dsh plugin --profile desktop remove dsh-hunyi
 ```
 
 - `data/ai/AGENTS.md`：4 行入口指针托管块
-- `ai.mcp.servers`：登记/更新 `mempalace` HTTP MCP
-- `ai.agent.approvalPolicy`：只读工具 `allow`、写入工具 `confirm`（按 hub `readOnlyHint`），保留其他工具审批设置
+- `ai.mcp.servers`：登记/更新 `mempalace` HTTP MCP（`trustToolAnnotations: false`，不依赖思源侧注解信任）
+- `ai.agent.approvalPolicy`：只读工具 `allow`、写入工具 `confirm`（按安全分类后的 hub 只读名单），保留其他工具审批设置
+- 策略一致性：确认后、写入前重读 hub 工具策略，指纹变化则中止；状态文件记录 `policyFingerprint`，变化后 `doctor` 报告 `stale`；状态文件写入纳入事务，失败写失败回执并保留备份/恢复信息
 - 能力：`inject + mcp + gate + audit`；审计通过 `hunyi audit import` 从思源本地会话目录按需导入元数据（非实时钩子）
 - `hunyi doctor` 检查托管块、MCP、approvalPolicy 是否缺失或漂移；不直接改写运行中的 `conf.json`
 
@@ -112,7 +114,7 @@ dsh plugin --profile desktop remove dsh-hunyi
 ./bin/hunyi upgrade apply p.json --id <id>    # 逐项确认应用（白名单 key、备份、读回）
 ```
 
-- `audit import` 只导入工具调用元数据，不导入参数、命令、结果文本或对话正文；`review` / `upgrade` 会自动尽力导入。
+- `audit import` 只导入工具调用元数据，不导入参数、命令、结果文本或对话正文；跨进程文件锁内重读去重并幂等追加；`review` / `upgrade` 会自动尽力导入。
 - `review` 只读本地审计 JSONL 元数据与 `hunyi/projects` 状态，不读取对话正文。
 - `upgrade` 默认只提案，不自动修改 `core`/`skills`/`principles` 或任何配置；应用需逐项确认。
 
@@ -148,15 +150,18 @@ dsh plugin --profile desktop remove dsh-hunyi
 
 - 监听 `tools/pre-execute`，仅处理 `mcp__mempalace__*`。
 - 只读白名单从 hub 的 `tools/list` 动态生成，只信任 `annotations.readOnlyHint === true`；`mcp__mempalace__load_tools` 视为只读。
+- 安全分类：同名工具注解冲突时拒绝更新白名单（`WHITELIST_CONFLICT`）；注解缺失或非 `true` 归入写入；关键写工具按名称动词静态强制归 write 且与只读集合不重叠；分类时写入集合优先。刷新失败保留 last-known-good，超过最大 stale 时间后 fail-closed。
 - 白名单之外的调用返回 `{ kind: 'ask', reason, displayReason }`；未知工具默认 ask。
 - 保留下游已有的 `deny` / `cancel` / `ask`，不覆盖宿主其他策略。
 - 刷新失败时保留 last-known-good 缓存；从未加载成功时 fail-closed（ask），由 dsh 审批通道决定是否放行；没有审批服务时由宿主拒绝。
 - 白名单缓存：`$DSH_HOME/hunyi/state/whitelist.json`。
+- Hub 连接：默认只允许 loopback，远程需 `hub.allowRemote` / `HUNYI_ALLOW_REMOTE_HUB=1` + HTTPS + `hub.token` / `HUNYI_HUB_TOKEN`；`healthz` 校验内容并通过 MCP `initialize` 验证 `serverInfo.name`；后续请求携带协商后的 `MCP-Protocol-Version`。
+- 调用追踪过期或超容量淘汰时补写 `result: incomplete` 审计（`TRACKER_EXPIRED` / `TRACKER_EVICTED`）并输出告警。
 
 ### 本地审计
 
 - 默认路径：`$DSH_HOME/hunyi/logs/YYYY-MM.jsonl`，按月追加，不自动删除。审计目录解析优先级：显式 `--audit-dir` > 环境变量 `HUNYI_AUDIT_DIR` > 插件配置 `audit.dir` > 默认目录。
-- 只记录元数据：`ts`、`agent`、`session`、`tool`、`kind`（read/write）、`gate`、`policy`、`result`、`errorCode`、`durationMs`、`target`、`whitelistVersion`。
+- 只记录元数据：`ts`、`agent`、`session`、`tool`、`kind`（read/write/unknown）、`gate`、`policy`、`result`、`errorCode`、`durationMs`、`target`、`whitelistVersion`、`incomplete`（外部导入含 `entryId`/`imported`）。
 - 不记录工具参数正文、对话内容、查询词或 KG 实体内容；`target` 只取安全的 wing/room/source_file/drawer_id 等标识。
 - 写入失败会输出 `[hunyi] 审计日志写入失败...`，不静默吞掉，也不中断工具调用；同时写 `$DSH_HOME/hunyi/state/audit-error.json` marker（下一次成功写入清除），`hunyi doctor` 对此告警。`hunyi audit import` 写入失败同样写 marker 并报错。
 - `review` / `upgrade` / `audit import` 与插件使用同一审计目录解析逻辑（含 profile 中插件 `audit.dir`）；`schedule install` 会把 `HUNYI_HUB_URL` / `HUNYI_AUDIT_DIR` 透传到 LaunchAgent。
@@ -166,7 +171,7 @@ dsh plugin --profile desktop remove dsh-hunyi
 默认值见 `src/config.js` 与 `index.js` 的 Schemastery schema。可在 profile 的 `cordis.patch.yml` 按 `id: hunyi` 覆盖（注意 dsh 的 patch 会替换整行 `config`，不是深合并）：
 
 - `pointer.enabled` / `pointer.order`
-- `hub.mcpUrl` / `hub.healthUrl` / `hub.timeoutMs` / `hub.whitelistTtlMs` / `hub.whitelistRetryMs`
+- `hub.mcpUrl` / `hub.healthUrl` / `hub.timeoutMs` / `hub.whitelistTtlMs` / `hub.whitelistRetryMs` / `hub.allowRemote` / `hub.token`（远程连接策略；默认仅 loopback）
 - `gate.enabled` / `gate.targetPrefix`
 - `audit.enabled` / `audit.dir`
 

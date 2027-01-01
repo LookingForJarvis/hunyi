@@ -24,7 +24,7 @@ import {
   runSetupOpenCode,
 } from '../dsh-hunyi/src/adapters.js'
 import { POINTER_TEXT } from '../dsh-hunyi/src/config.js'
-import { sink } from './helpers/mock-hub.mjs'
+import { createPolicyHubFetch, sink } from './helpers/mock-hub.mjs'
 
 const READ_ONLY = ['mempalace_search', 'mempalace_status', 'mempalace_list_drawers']
 
@@ -636,4 +636,90 @@ test('renderManagedBlock 指针不超过 5 行', () => {
   const inner = block.split('\n').slice(1, -1)
   assert.equal(inner.length, 4)
   assert.ok(inner.length <= 5)
+})
+
+const POLICY_HUB_TOOLS = [
+  { name: 'mempalace_status', annotations: { readOnlyHint: true } },
+  { name: 'mempalace_search', annotations: { readOnlyHint: true } },
+  { name: 'mempalace_update_drawer', annotations: { readOnlyHint: false } },
+]
+
+test('H-04 runSetupOpenCode 确认后 hub 工具策略变化时中止写入旧权限', async () => {
+  const { env, dshHome, paths } = makeEnv()
+  mkdirSync(paths.dir, { recursive: true })
+  const originalAgents = '# My OpenCode rules\n'
+  writeFileSync(paths.agents, originalAgents)
+  writeOpencodeConfig(paths, JSON.stringify({
+    mcp: { servers: { mempalace: { type: 'remote', url: 'http://127.0.0.1:8765/mcp' } } },
+  }))
+  const originalConfig = readFileSync(paths.configJson, 'utf8')
+  const hub = createPolicyHubFetch(POLICY_HUB_TOOLS)
+  await assert.rejects(
+    () => runSetupOpenCode({
+      env,
+      dshHome,
+      paths,
+      fetchImpl: hub.fetchImpl,
+      stdout: sink(),
+      confirm: async () => {
+        hub.setTools(POLICY_HUB_TOOLS.map((tool) => (
+          tool.name === 'mempalace_status'
+            ? { ...tool, annotations: { readOnlyHint: false } }
+            : tool
+        )))
+        return true
+      },
+    }),
+    /hub 工具策略在确认期间发生变化/,
+  )
+  assert.equal(hub.calls.list, 2)
+  assert.equal(readFileSync(paths.agents, 'utf8'), originalAgents)
+  assert.equal(readFileSync(paths.configJson, 'utf8'), originalConfig)
+  assert.equal(existsSync(paths.commandFile), false)
+})
+
+test('H-04 OpenCode 写门禁记录策略指纹，工具策略变化后报告 stale', async () => {
+  const { env, dshHome, paths } = makeEnv()
+  mkdirSync(paths.dir, { recursive: true })
+  writeFileSync(paths.agents, '# rules\n')
+  writeOpencodeConfig(paths, JSON.stringify({
+    mcp: { servers: { mempalace: { type: 'remote', url: 'http://127.0.0.1:8765/mcp' } } },
+  }))
+  const hub = createPolicyHubFetch(POLICY_HUB_TOOLS)
+  const applied = await runSetupOpenCode({
+    env,
+    dshHome,
+    paths,
+    fetchImpl: hub.fetchImpl,
+    yes: true,
+    stdout: sink(),
+    now: new Date('2026-12-31T00:00:00.000Z'),
+  })
+  assert.equal(applied.ok, true)
+  assert.match(applied.policyFingerprint, /^[0-9a-f]{12}$/)
+  const state = JSON.parse(readFileSync(path.join(dshHome, 'hunyi', 'state', 'opencode-gate.json'), 'utf8'))
+  assert.equal(state.policyFingerprint, applied.policyFingerprint)
+  const receipt = JSON.parse(readFileSync(applied.receipt, 'utf8'))
+  assert.equal(receipt.policyFingerprint, applied.policyFingerprint)
+
+  const readOnlyAfter = ['mempalace_search', 'mempalace_status']
+  const active = inspectOpenCodeGate({
+    env,
+    paths,
+    dshHome,
+    readOnlyTools: readOnlyAfter,
+    policyFingerprint: applied.policyFingerprint,
+  })
+  assert.equal(active.status, 'active')
+  const stale = inspectOpenCodeAdapter({
+    env,
+    paths,
+    dshHome,
+    readOnlyTools: readOnlyAfter,
+    policyFingerprint: '000000000000',
+  })
+  assert.equal(stale.gate.status, 'stale')
+  assert.match(stale.gateCheck.message, /策略已过期/)
+  assert.equal(stale.status, 'partial')
+  assert.equal(stale.check.status, 'warn')
 })

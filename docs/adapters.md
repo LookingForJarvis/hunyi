@@ -19,7 +19,7 @@
 | --- | --- | --- | --- |
 | **dsh** | 插件：`systemPrompt.section()` + mcp-client + `tools/pre-execute` + 审计 | `inject` / `mcp` / `gate` / `audit` 全有 | 主载体与总装配器 |
 | **OpenCode** | `AGENTS.md` 托管块 + MCP 配置 + `permissions` 写门禁 + `/hunyi` 斜杠命令 | `inject` + `mcp` + `gate` + `audit`（本地会话库按需导入） | 规则更新无需改入口文件；托管块只放不超过 5 行的指针；写门禁由 OpenCode permissions 提供；支持 `opencode.jsonc` 局部改写并保留注释 |
-| **思源智能体** | `data/ai/AGENTS.md` 托管块 + 内核 API 配置 `ai.mcp.servers` + `ai.agent.approvalPolicy` | `inject` + `mcp` + `gate` + `audit`（本地会话目录按需导入） | 写入工具 `confirm`、只读工具 `allow`；通过思源内核 API 修改，避免覆盖运行中的配置 |
+| **思源智能体** | `data/ai/AGENTS.md` 托管块 + 内核 API 配置 `ai.mcp.servers` + `ai.agent.approvalPolicy` | `inject` + `mcp` + `gate` + `audit`（本地会话目录按需导入） | 写入工具 `confirm`、只读工具 `allow`（不信任工具注解）；通过思源内核 API 修改，避免覆盖运行中的配置 |
 | 其他 MCP 客户端 | 自行配置连接 `http://127.0.0.1:8765/mcp` | 按实际声明 | 不依赖 dsh 常驻；运行时直接连 hub |
 
 ## 托管块规范
@@ -41,11 +41,12 @@ OpenCode 等入口只改带标记的托管块，不覆盖用户已有内容；�
 - 命令：`hunyi setup opencode`（预览 → 确认 → 备份 → 写入 → 读回）；`--dry-run` 只预览，`--remove` 移除托管块、受管 permissions 与托管 `/hunyi` 命令。
 - 托管块：`~/.config/opencode/AGENTS.md`，只改标记区间；指针与 dsh 入口指针一致（4 行，≤5 行），不复制规则正文。
 - MCP：自动补齐/更新 `mcp.servers.mempalace`（remote，`http://127.0.0.1:8765/mcp`）；保留其他 MCP 服务与 headers/密钥。JSON 与 JSONC 均可自动改写；JSONC 用文本局部改写保留其余注释、格式与尾随逗号（被改写字段内部的注释会规范化）。
-- 写门禁：`opencode.json(c)` 的 `permissions` 末尾追加受管规则：`mempalace_* → ask`（覆盖全部 MemPalace MCP 工具），以及按 hub `readOnlyHint` 生成的只读工具 `allow`。保留用户已有规则和其他配置字段。
+- 写门禁：`opencode.json(c)` 的 `permissions` 末尾追加受管规则：`mempalace_* → ask`（覆盖全部 MemPalace MCP 工具），以及按安全分类后的 hub 只读工具名单生成的 `allow`（重复工具名/注解冲突拒绝更新、注解缺失归写入、关键写工具静态强制写入）。保留用户已有规则和其他配置字段。
+- 策略一致性：预览时读取 hub 工具策略，确认后、写入前再次读取并比对策略指纹；变化时中止写入并提示重新预览。`$DSH_HOME/hunyi/state/opencode-gate.json` 记录 `policyFingerprint`，后续工具策略变化时 `doctor` 报告 `stale`。
 - 斜杠命令：`~/.config/opencode/commands/hunyi.md`（带 `hunyi:managed` 标记），提供 `/hunyi` 入口路由；已存在非托管文件时不覆盖并报错。
 - 每次写入前备份到 `$DSH_HOME/hunyi/state/backups/opencode/`，并生成回执；`$DSH_HOME/hunyi/state/opencode-gate.json` 记录受管规则用于幂等更新/移除。
 - 审计：`hunyi audit import --source opencode`（或 `all`）只读本地 OpenCode SQLite 会话库，提取 MemPalace 工具调用元数据并幂等追加到本地审计 JSONL；只保留时间/工具名/读写类别/门禁映射/结果/耗时/目标 key，不导入参数或结果文本。`review` / `upgrade` 会自动尽力导入。
-- `hunyi doctor` 检查：托管块缺失/漂移/标记异常、`opencode.json(c)` 的 `mcp.servers.mempalace.url`、`permissions` 写门禁是否与当前 hub 工具清单一致、`/hunyi` 命令是否安装。不自动改写 OpenCode 的 MCP 等配置。
+- `hunyi doctor` 检查：托管块缺失/漂移/标记异常、`opencode.json(c)` 的 `mcp.servers.mempalace.url`、`permissions` 写门禁是否与当前 hub 工具清单一致（含策略指纹 `stale`）、`/hunyi` 命令是否安装。不自动改写 OpenCode 的 MCP 等配置。
 - 能力声明：`inject` + `mcp` + `gate` + `audit`（审计为本地会话库按需导入，非实时钩子）。
 
 ## 统一管理：适配器清单与 doctor
@@ -64,9 +65,10 @@ OpenCode 等入口只改带标记的托管块，不覆盖用户已有内容；�
 `hunyi setup siyuan`（需要思源桌面端正在运行）：
 
 - **指针**：只在 `workspace/data/ai/AGENTS.md` 追加 `<!-- hunyi:begin -->` / `<!-- hunyi:end -->` 的 4 行入口指针，不动原有规则。
-- **MCP**：通过思源内核 API（`/api/setting/patch`）在 `ai.mcp.servers` 登记/更新 `mempalace` HTTP MCP（`http://127.0.0.1:8765/mcp`，`trustToolAnnotations: true`），不直接改运行中的 `conf.json`。
-- **写门禁**：读取真实 MCP capabilities，按 hub `readOnlyHint` 写 `ai.agent.approvalPolicy.overrides`：写入/未知工具 `default: confirm`，只读工具 `default: allow`；保留其他工具的审批设置。
-- **安全**：预览 → 确认 → 备份（`conf.json` 与 `AGENTS.md`）→ 重新读取并比对 `ai.mcp.servers` 防止并发覆盖 → API/文件写入 → 读回；失败时写失败回执并保留备份。受管服务 ID、是否由 hunyi 添加与 override keys 存在 `$DSH_HOME/hunyi/state/siyuan-adapter.json`，`--remove` 只清理自己管理的部分（保留用户自建的 mempalace MCP）。
+- **MCP**：通过思源内核 API（`/api/setting/patch`）在 `ai.mcp.servers` 登记/更新 `mempalace` HTTP MCP（`http://127.0.0.1:8765/mcp`，`trustToolAnnotations: false`，不依赖思源侧注解信任），不直接改运行中的 `conf.json`。
+- **写门禁**：读取真实 MCP capabilities，按安全分类后的 hub 只读名单写 `ai.agent.approvalPolicy.overrides`：写入/未知工具 `default: confirm`，只读工具 `default: allow`；保留其他工具的审批设置。
+- **策略一致性**：预览时读取 hub 工具策略，确认后、写入前再次读取并比对策略指纹；变化时中止写入。`$DSH_HOME/hunyi/state/siyuan-adapter.json` 记录 `policyFingerprint`，变化后 `doctor` 报告 `stale`。
+- **安全**：预览 → 确认 → 备份（`conf.json` 与 `AGENTS.md`）→ 重新读取并比对 `ai.mcp.servers` 防止并发覆盖 → API/文件写入 → 读回；状态文件写入纳入事务，失败时写失败回执并保留备份与恢复信息。受管服务 ID、是否由 hunyi 添加、override keys 与 `policyFingerprint` 存在 `$DSH_HOME/hunyi/state/siyuan-adapter.json`，`--remove` 只清理自己管理的部分（保留用户自建的 mempalace MCP）。
 - **审计**：`hunyi audit import --source siyuan`（或 `all`）只读思源本地会话目录中的 MemPalace 工具调用元数据并幂等追加到本地审计 JSONL；不导入参数、结果文本或对话正文。
 - **能力声明**：`inject` + `mcp` + `gate` + `audit`（审计为本地会话目录按需导入，非实时钩子）。
 

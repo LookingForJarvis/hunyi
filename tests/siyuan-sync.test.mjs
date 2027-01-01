@@ -173,7 +173,7 @@ function makeFixture(options = {}) {
       if (message.method === 'initialize') {
         return new Response(JSON.stringify({
           jsonrpc: '2.0', id: message.id,
-          result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'mock' } },
+          result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'mempalace' } },
         }), { status: 200, headers: { 'content-type': 'application/json' } })
       }
       if (message.method === 'notifications/initialized') return new Response(null, { status: 202 })

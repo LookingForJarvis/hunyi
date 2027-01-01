@@ -19,15 +19,74 @@ export function createGate(options = {}) {
   const trackerTtlMs = options.trackerTtlMs ?? 10 * 60 * 1000
   const trackerMax = options.trackerMax ?? 500
   let fallbackSeq = 0
+  let droppedExpired = 0
+  let evictedOverflow = 0
+  let incompleteEmitted = 0
+
+  function emitIncomplete(state, reason) {
+    if (!audit) return
+    const at = now()
+    try {
+      const entry = buildAuditEntry(
+        { name: state.tool, agent: state.session ? { id: state.session } : undefined },
+        { isError: false },
+        {
+          kind: state.kind,
+          gate: state.gate,
+          policy: state.policy,
+          target: state.target,
+          whitelistVersion: state.whitelistVersion,
+          durationMs: Math.max(0, at - state.startedAt),
+        },
+        { nowMs: at },
+      )
+      entry.result = 'incomplete'
+      entry.incomplete = true
+      entry.errorCode = reason === 'expired' ? 'TRACKER_EXPIRED' : 'TRACKER_EVICTED'
+      audit.append(entry)
+      incompleteEmitted += 1
+    } catch (error) {
+      try {
+        logger?.warn?.(`[hunyi] 写入 incomplete 审计失败：${error?.message || String(error)}`)
+      } catch {
+        // ignore logger failure
+      }
+    }
+  }
 
   function pruneTracker(at = now()) {
-    for (const [key, state] of tracker.entries()) {
-      if (at - state.startedAt > trackerTtlMs) tracker.delete(key)
+    let expired = 0
+    for (const [key, state] of [...tracker.entries()]) {
+      if (at - state.startedAt > trackerTtlMs) {
+        tracker.delete(key)
+        droppedExpired += 1
+        expired += 1
+        emitIncomplete(state, 'expired')
+      }
     }
+    if (expired > 0) {
+      try {
+        logger?.warn?.(`[hunyi] 审计跟踪器清理 ${expired} 条超时未完成调用（TTL=${trackerTtlMs}ms），已补写 incomplete 审计`)
+      } catch {
+        // ignore logger failure
+      }
+    }
+    let overflow = 0
     while (tracker.size > trackerMax) {
       const oldest = tracker.keys().next().value
       if (oldest === undefined) break
+      const state = tracker.get(oldest)
       tracker.delete(oldest)
+      evictedOverflow += 1
+      overflow += 1
+      emitIncomplete(state, 'evicted')
+    }
+    if (overflow > 0) {
+      try {
+        logger?.warn?.(`[hunyi] 审计跟踪器容量溢出（max=${trackerMax}），淘汰 ${overflow} 条未完成调用并补写 incomplete 审计`)
+      } catch {
+        // ignore logger failure
+      }
     }
   }
 
@@ -53,8 +112,16 @@ export function createGate(options = {}) {
     if (!audit) return
     const key = trackerKey(exec)
     if (key === null) return
+    const session = exec?.agent?.id === undefined || exec?.agent?.id === null
+      ? null
+      : String(exec.agent.id)
+    tracker.set(key, {
+      ...state,
+      tool: typeof exec?.name === 'string' ? exec.name : 'unknown',
+      session,
+    })
+    // 先登记再清理，保证容量上限在任意时刻都成立；过期/溢出条目补写 incomplete 审计。
     pruneTracker(state.startedAt)
-    tracker.set(key, state)
   }
 
   async function preExecute(exec, next) {
@@ -141,6 +208,12 @@ export function createGate(options = {}) {
     pruneTracker,
     get trackerSize() {
       return tracker.size
+    },
+    get trackerDropped() {
+      return droppedExpired + evictedOverflow
+    },
+    get trackerStats() {
+      return { droppedExpired, evictedOverflow, incompleteEmitted }
     },
   }
 }

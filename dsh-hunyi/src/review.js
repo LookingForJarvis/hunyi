@@ -108,7 +108,7 @@ export function summarizeAudit(entries) {
     read: 0,
     write: 0,
     gate: { allow: 0, ask: 0, deny: 0, cancel: 0 },
-    result: { ok: 0, denied: 0, cancelled: 0, error: 0 },
+    result: { ok: 0, denied: 0, cancelled: 0, error: 0, incomplete: 0 },
     tools: new Map(),
     targets: new Map(),
     durationSum: 0,
@@ -120,7 +120,9 @@ export function summarizeAudit(entries) {
     else if (entry.kind === 'write') stats.write += 1
     const gate = typeof entry.gate === 'string' ? entry.gate : 'unknown'
     if (Object.prototype.hasOwnProperty.call(stats.gate, gate)) stats.gate[gate] += 1
-    const result = typeof entry.result === 'string' ? entry.result : 'error'
+    const result = entry.incomplete === true
+      ? 'incomplete'
+      : (typeof entry.result === 'string' ? entry.result : 'error')
     if (Object.prototype.hasOwnProperty.call(stats.result, result)) stats.result[result] += 1
     if (typeof entry.tool === 'string' && entry.tool) stats.tools.set(entry.tool, (stats.tools.get(entry.tool) || 0) + 1)
     if (typeof entry.target === 'string' && entry.target) stats.targets.set(entry.target, (stats.targets.get(entry.target) || 0) + 1)
@@ -148,7 +150,7 @@ export function formatAuditSummary(stats) {
     ? stats.topTargets.map(([name, count]) => `${String(name)}×${count}`).join('、')
     : '无'
   return [
-    `- 审计：共 ${stats.total} 次；只读 ${stats.read}，写入 ${stats.write}；门禁 allow ${stats.gate.allow} / ask ${stats.gate.ask} / deny ${stats.gate.deny}；结果 ok ${stats.result.ok} / denied ${stats.result.denied} / cancelled ${stats.result.cancelled} / error ${stats.result.error}`,
+    `- 审计：共 ${stats.total} 次；只读 ${stats.read}，写入 ${stats.write}；门禁 allow ${stats.gate.allow} / ask ${stats.gate.ask} / deny ${stats.gate.deny}；结果 ok ${stats.result.ok} / denied ${stats.result.denied} / cancelled ${stats.result.cancelled} / error ${stats.result.error} / incomplete ${stats.result.incomplete}`,
     `- 高频工具：${tools}`,
     `- 写入目标：${targets}`,
     `- 平均耗时：${stats.avgDurationMs} ms`,
@@ -342,7 +344,7 @@ export async function runReview(options = {}) {
   const conclusion = typeof options.conclusion === 'string' ? options.conclusion.trim() : ''
 
   const hub = hubUrls(env, options.hubUrl)
-  const health = await checkHubHealth({ healthUrl: hub.healthUrl, timeoutMs: 2000, fetchImpl })
+  const health = await checkHubHealth({ healthUrl: hub.healthUrl, timeoutMs: 2000, fetchImpl, env })
   if (!health.ok) throw new ReviewError(`MemPalace hub 不可用（${hub.healthUrl}）：${health.error}`)
 
   let externalAudit = null
@@ -401,7 +403,7 @@ export async function runReview(options = {}) {
     }
   }
   const stats = summarizeAudit(entries)
-  const client = createHubClient({ mcpUrl: hub.mcpUrl, healthUrl: hub.healthUrl, timeoutMs: 60000, fetchImpl })
+  const client = createHubClient({ mcpUrl: hub.mcpUrl, healthUrl: hub.healthUrl, timeoutMs: 60000, fetchImpl, env })
 
   const projectsId = await findHunyiDrawer(client, 'hunyi/projects')
   const projectsContent = await readDrawerContent(client, projectsId)

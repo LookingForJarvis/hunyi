@@ -57,7 +57,7 @@
 └───────────────────────────────────────────┘
 ~~~
 
-- **L1 共享层**：继续使用现有 MemPalace HTTP hub，不新增第二套记忆；所有 agent 读同一份 `hunyi/*`。MCP 只是共享服务层，不承担强制注入或写门禁。单写者约束：仅一个 HTTP hub，禁止额外 stdio 写者。
+- **L1 共享层**：继续使用现有 MemPalace HTTP hub，不新增第二套记忆；所有 agent 读同一份 `hunyi/*`。MCP 只是共享服务层，不承担强制注入或写门禁。单写者约束：仅一个 HTTP hub，禁止额外 stdio 写者。Hub 默认只允许本机 loopback；远程连接必须显式启用、HTTPS、认证并绑定服务身份（`healthz` + MCP `initialize` 的 `serverInfo.name`）；不把工具注解当作授权事实。
 - **L2 接入层**：每个 agent 一个薄适配器，按能力声明 `inject`（入口注入）、`mcp`（能连 MemPalace）、`gate`（写入拦截）、`audit`（自动留痕；OpenCode/思源为本地会话元数据按需导入，非实时钩子）。
 - **L3 管理层**：插件内提供 `bin/hunyi` 管理工具，维护本地适配器清单（`$DSH_HOME/hunyi/adapters.json`：agent、版本、路径、能力）；`doctor` 只读自检，`doctor --apply` 经确认修复受管适配器并保留备份/回执/清单，`doctor --probe` 输出新会话验证用例。另有 `tools/projects/principles check|list` 只读体检与 `upgrade apply` 逐项确认应用。
 

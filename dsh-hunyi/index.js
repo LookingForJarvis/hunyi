@@ -22,6 +22,8 @@ export const Config = Schema.object({
     timeoutMs: Schema.number().min(100).max(60000).default(DEFAULT_CONFIG.hub.timeoutMs),
     whitelistTtlMs: Schema.number().min(0).max(3600000).default(DEFAULT_CONFIG.hub.whitelistTtlMs),
     whitelistRetryMs: Schema.number().min(0).max(600000).default(DEFAULT_CONFIG.hub.whitelistRetryMs),
+    allowRemote: Schema.boolean().default(DEFAULT_CONFIG.hub.allowRemote),
+    token: Schema.string().default(DEFAULT_CONFIG.hub.token),
   }),
   gate: Schema.object({
     enabled: Schema.boolean().default(DEFAULT_CONFIG.gate.enabled),

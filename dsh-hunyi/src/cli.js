@@ -76,7 +76,7 @@ const HELP_TEXT = `浑仪（hunyi）— 本地跨 agent 的规则与项目治理
   --probe               doctor 输出可粘贴到新会话的验证用例
   --apply               doctor 经确认后修复受管适配器并更新本地适配器清单
   --allow-shrink        sync siyuan 识别数量骤降/为空时确认允许移除受管条目（危险）
-  --hub-url <url>       指定 hub 基地址（默认 http://127.0.0.1:8765）
+  --hub-url <url>       指定 hub 基地址（默认 http://127.0.0.1:8765；非 loopback 需显式启用远程策略）
   --audit-dir <dir>     doctor 检查的审计目录（默认 $DSH_HOME/hunyi/logs）
   -h, --help            显示帮助（hunyi help <command> 查看单命令示例）
   -V, --version         显示版本
@@ -98,9 +98,11 @@ setup opencode（薄适配 + 写门禁）：
   1. 在 OpenCode 全局 AGENTS.md 的 <!-- hunyi:begin --> / <!-- hunyi:end -->
      标记内写入 ≤5 行入口指针；不覆盖文件其他内容。
   2. 在 opencode.json / opencode.jsonc 中补齐/更新 mcp.servers.mempalace（remote，本机 hub），
-     并在 permissions 末尾追加受管规则：mempalace_* → ask，按 hub readOnlyHint 为只读工具
-     追加 allow（JSONC 局部改写并保留其余注释）。
+     并在 permissions 末尾追加受管规则：mempalace_* → ask，按安全分类后的 hub 只读名单
+     追加 allow（拒绝重复工具名/注解冲突、注解缺失归写入、关键写工具强制写入；
+     JSONC 局部改写并保留其余注释）。
   3. 维护 ~/.config/opencode/commands/hunyi.md 的 /hunyi 斜杠命令（带托管标记）。
+  4. 确认后、写入前重读 hub 工具策略，策略指纹变化则中止；指纹写入状态文件供 doctor 检测 stale。
   预览 → 确认 → 备份 → 写入 → 读回；--remove 移除托管块、受管 permissions、由 hunyi 添加的
   mcp.servers.mempalace 与 /hunyi 命令（已有冲突规则会拒绝写入，需先手工合并）。
   不改动 OpenCode 的其他 MCP、模型或密钥配置。
@@ -108,9 +110,20 @@ setup opencode（薄适配 + 写门禁）：
 setup siyuan（思源智能体薄适配 + 写门禁）：
   通过思源内核 API（运行中的思源）配置：
   1. workspace/data/ai/AGENTS.md 的托管块（4 行入口指针，≤5 行）。
-  2. ai.mcp.servers 登记 MemPalace HTTP MCP。
-  3. ai.agent.approvalPolicy：只读工具 allow、写入工具 confirm。
+  2. ai.mcp.servers 登记 MemPalace HTTP MCP（trustToolAnnotations: false，不信任工具注解）。
+  3. ai.agent.approvalPolicy：按安全分类后的 hub 只读名单设置只读工具 allow、写入工具 confirm。
+  4. 确认后、写入前重读 hub 工具策略，指纹变化则中止；状态文件写入纳入事务，失败写失败回执。
   预览 → 确认 → 备份 → 写入 → 读回；--remove 移除托管块、MCP 与受管审批覆盖。
+
+安全边界：
+  - Hub 默认只允许本机 loopback；远程 hub 需 hub.allowRemote 或 HUNYI_ALLOW_REMOTE_HUB=1、
+    https:// 地址，以及 hub.token 或 HUNYI_HUB_TOKEN（URL 不能内嵌凭据）。
+  - 健康检查校验 healthz 内容与 MCP initialize 的 serverInfo.name（mempalace）；
+    后续请求携带协商后的 MCP-Protocol-Version，404 会话失效时重新协商。
+  - 只读白名单拒绝重复工具名与注解冲突，注解缺失归写入，关键写工具静态强制写入；
+    写集合优先于只读集合，刷新失败保留 last-known-good，超过最大 stale 后 fail-closed。
+  - 适配器策略指纹变化后 doctor 报告 stale；审计追踪器过期/溢出补写 incomplete 审计；
+    audit import 在跨进程文件锁内去重追加。
 
 sync siyuan（思源识别 + 工具文档回写 MemPalace）：
   - tools：读取固定路径的属性视图《个人工具总管》（/概念笔记(N)/归档/工具旧稿/个人工具总管），
@@ -138,8 +151,9 @@ upgrade（自我进化提案，只提案）：
   hunyi/core、skills、principles 或任何配置。
 
 doctor（只读自检 + 可选 apply）：
-  检查 dsh CLI 与版本、profile 中的插件安装、MCP 配置组合、hub 健康与单写者、
-  只读白名单版本、本地审计目录与写入告警、OpenCode/思源适配与门禁、适配器清单与能力。
+  检查 dsh CLI 与版本、profile 中的插件安装、MCP 配置组合、hub 健康与连接策略/服务身份/单写者、
+  只读白名单版本、本地审计目录与写入告警、OpenCode/思源适配与门禁（含策略指纹 stale）、
+  适配器清单与能力。
   输出分为：正常 / 异常 / 盲区，并给出修复建议。默认只读。
   --probe 输出可粘贴到新会话的验证用例；--apply 预览并确认后修复受管适配器、
   保留备份/回执，并更新 $DSH_HOME/hunyi/adapters.json 的本地适配器清单。
@@ -255,7 +269,7 @@ const COMMAND_HELP = {
   tools: `用法：hunyi tools check|list [--json] [--category <类别>] [--status <状态>]\n只读检查 hunyi/tools 字段完整度、运维盲区、文档镜像路径与工程位置；list 按类别/状态查看工具。不执行自检命令、不修改数据。`,
   projects: `用法：hunyi projects check|list [--json] [--status <状态>]\n只读查看 hunyi/projects 并输出项目健康（进行中 ≤3、下一步/卡点/陈旧项目）与确定性聚焦建议。`,
   principles: `用法：hunyi principles check|list --checkpoint <新建项目|项目更新|周回顾> [--json]\n只读读取 hunyi/principles，按三个固定复查点筛选相关原则与偏离信号；每个复查点最多提醒一次，待校准信号仅供参考。给建议不属于偏离提醒复查点，只在用户询问范围内引用原则。`,
-  doctor: `用法：hunyi doctor [--profile <name>] [--json] [--probe] [--apply] [--yes] [--dry-run] [--hub-url <url>] [--audit-dir <dir>]\n只读自检 hub、单写者、插件、白名单、审计目录与写入告警、适配器（含 OpenCode/思源 gate、斜杠命令、能力声明）。\n--probe 输出可粘贴新会话的验证用例；--apply 经确认后修复受管适配器并更新本地适配器清单（预览/确认/备份/读回/回执）。`,
+  doctor: `用法：hunyi doctor [--profile <name>] [--json] [--probe] [--apply] [--yes] [--dry-run] [--hub-url <url>] [--audit-dir <dir>]\n只读自检 hub 连接策略/身份、单写者、插件、白名单、审计目录与写入告警、适配器（含 OpenCode/思源 gate、策略指纹 stale、斜杠命令、能力声明）。\n--probe 输出可粘贴新会话的验证用例；--apply 经确认后修复受管适配器并更新本地适配器清单（预览/确认/备份/读回/回执）。`,
   examples: EXAMPLES_TEXT,
   help: `用法：hunyi help [command|examples]\n查看全部帮助或单命令用法；hunyi help examples 列出完整使用示例。`,
 }

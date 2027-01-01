@@ -69,7 +69,7 @@ v0.1 全部落在 MemPalace 的 `wing_hunyi`，只使用现有 room：`core` 放
 
 ### 日志（log / 本地审计）
 
-- 本地审计是原始流水：插件自动写入本机 JSONL，只记元数据，不记对话正文。写入失败时记录 `$DSH_HOME/hunyi/state/audit-error.json` 供 `doctor` 告警，下一次成功写入自动清除。
+- 本地审计是原始流水：插件自动写入本机 JSONL，只记元数据，不记对话正文；追踪器过期/溢出补写 `result: incomplete` 记录（`TRACKER_EXPIRED` / `TRACKER_EVICTED`）。写入失败时记录 `$DSH_HOME/hunyi/state/audit-error.json` 供 `doctor` 告警，下一次成功写入自动清除。外部会话元数据导入在跨进程文件锁内按 `entryId` 去重追加。
 - `hunyi/log` 是经确认的摘要：周回顾时从本地 JSONL 提炼候选条目，用户确认后批量写入。
 - 原始 JSONL 保留在本机，不自动删除；周回顾负责生成摘要，不回写原始流水。
 

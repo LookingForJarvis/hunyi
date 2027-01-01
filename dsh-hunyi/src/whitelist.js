@@ -3,6 +3,7 @@
  * 从 hub 的 tools/list 生成；刷新失败时保留上一份可用缓存，没有缓存则 fail-closed。
  */
 import { buildWhitelist } from './hub.js'
+import { isCriticalWriteTool } from './hub-policy.js'
 
 export class WhitelistProvider {
   /**
@@ -119,7 +120,6 @@ export class WhitelistProvider {
         version: this.current?.version ?? null,
       }
     }
-
     const whitelist = await this.ensureFresh()
     if (!whitelist) {
       return {
@@ -129,6 +129,22 @@ export class WhitelistProvider {
       }
     }
 
+    // 静态关键写工具兜底：即使 hub 的 readOnlyHint 声明只读或白名单被污染，也必须走写入确认。
+    const rawName = typeof toolName === 'string' && toolName.startsWith(this.prefix)
+      ? toolName.slice(this.prefix.length)
+      : toolName
+    if (isCriticalWriteTool(rawName)) {
+      return {
+        readOnly: false,
+        policy: 'write',
+        version: whitelist.version,
+      }
+    }
+
+    // 写入集合优先：绝不允许只读集合覆盖写入集合。
+    if (whitelist.write.includes(toolName)) {
+      return { readOnly: false, policy: 'write', version: whitelist.version }
+    }
     if (whitelist.readOnly.includes(toolName)) {
       return { readOnly: true, policy: 'readonly', version: whitelist.version }
     }

@@ -153,9 +153,9 @@ async function connectToolsHub(options = {}) {
   const env = options.env || process.env
   const fetchImpl = options.fetchImpl || globalThis.fetch
   const hub = hubUrls(env, options.hubUrl)
-  const health = await checkHubHealth({ healthUrl: hub.healthUrl, timeoutMs: 2000, fetchImpl })
+  const health = await checkHubHealth({ healthUrl: hub.healthUrl, timeoutMs: 2000, fetchImpl, env })
   if (!health.ok) throw new ToolsError(`MemPalace hub 不可用（${hub.healthUrl}）：${health.error}`)
-  const client = createHubClient({ mcpUrl: hub.mcpUrl, healthUrl: hub.healthUrl, timeoutMs: 30000, fetchImpl })
+  const client = createHubClient({ mcpUrl: hub.mcpUrl, healthUrl: hub.healthUrl, timeoutMs: 30000, fetchImpl, env })
   const id = await findHunyiDrawer(client, 'hunyi/tools')
   const content = await readDrawerContent(client, id)
   return { env, client, id, content, entries: parseEntries(content, '工具') }

@@ -725,13 +725,14 @@ export async function runSyncSiyuan(options = {}) {
     : await readSiyuanPrinciples(siyuan, { principlePaths: configuredSources.principlePaths, ...(options.principleSources || {}) })
 
   const hub = hubUrls(env, options.hubUrl)
-  const health = await checkHubHealth({ healthUrl: hub.healthUrl, timeoutMs: 2000, fetchImpl })
+  const health = await checkHubHealth({ healthUrl: hub.healthUrl, timeoutMs: 2000, fetchImpl, env })
   if (!health.ok) throw new SyncError(`MemPalace hub 不可用（${hub.healthUrl}）：${health.error}`)
   const mcp = createHubClient({
     mcpUrl: hub.mcpUrl,
     healthUrl: hub.healthUrl,
     timeoutMs: options.writeTimeoutMs ?? 60000,
     fetchImpl,
+    env,
   })
 
   const dedupe = (items) => {
