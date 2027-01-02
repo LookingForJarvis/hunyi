@@ -142,9 +142,15 @@ dsh plugin --profile desktop remove dsh-hunyi
 
 ## 运行时行为
 
-### 入口指针
+### 入口指针与内嵌帮助
 
-`systemPrompt.section()` 注入 5 行指针（名称 `hunyi:pointer`，顺序 3050），不复制规则正文；含“浑仪帮助”动作说明，直接读 `hunyi/core` 回答，不依赖 CLI。
+`systemPrompt.section()` 注入 5 行指针（名称 `hunyi:pointer`，顺序 3050），不复制规则正文；含“浑仪入口”动作说明：加载内嵌 `hunyi` skill 获取帮助、触发口令与完整 CLI 子命令，规则细读 `hunyi/core`。
+
+同时在宿主支持时注册两个内嵌入口（无需额外配置）：
+
+- 运行时 skill `hunyi`：出现在会话 skill 目录中，包含帮助、触发口令、共享 skill 与全部 CLI 子命令用法（install / init / setup / sync / review / upgrade / dashboard / audit import / tools / projects / principles / schedule / doctor）；运行 CLI 时直接在 bash 执行 `hunyi <子命令>`，找不到命令时退回 `node "$DSH_HUNYI_CLI" <子命令>`，不需要搜索路径或源码。
+- 斜杠命令 `/hunyi [帮助|examples|<子命令> ...]`：帮助/示例由 UI 直接展示；其它参数直接执行插件内置的 `dsh-hunyi/bin/hunyi.mjs` 并返回输出，不创建模型消息、不消耗 token；未带 `--yes` 的写入类命令按取消处理。
+- shell 环境变量 `DSH_HUNYI_CLI`（`ctx.shellEnv.register`）：指向插件内置 CLI 入口，供 bash 工具在 `hunyi` 不在 PATH 时用 `node "$DSH_HUNYI_CLI" <子命令>` 快速拉起任意子命令。
 
 ### 写门禁
 

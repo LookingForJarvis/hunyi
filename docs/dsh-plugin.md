@@ -14,7 +14,7 @@
 - host-only bundle，无需构建工具：`package.json` 的 `dsh.bundle.patch` + ESM `index.js` 即可；`apply(ctx, config)` 入口，`inject` 声明依赖，配置用 `@deepseek-ai/schemastery` 校验。
 - 目标 dsh 版本先按 `0.4.0-rc.2` 验证；这是预发布版本，插件 API 可能变化，`doctor` 要记录宿主版本并检测漂移。
 
-## 入口指针
+## 入口指针与内嵌帮助
 
 `ctx.systemPrompt.section()` 注入不超过 5 行的指针，草稿如下：
 
@@ -22,10 +22,17 @@
 ## 浑仪
 规则与状态以 MemPalace `hunyi/*` 为唯一事实源；需要时先读 `hunyi/core`，按索引渐进展开。
 触发口令：新建项目、更新项目、周回顾、给建议、浑仪升级、浑仪帮助（工具维护：查工具/登记工具）。
+浑仪入口：加载 `hunyi` skill 获取帮助、触发口令与完整 CLI 子命令；CLI 为 `hunyi`，dsh 内可用 `/hunyi <子命令>`；规则细读 `hunyi/core`。
 写入 MemPalace 前先预览并得到用户确认；不要复制规则正文，不要修改思源或配置文件。
 ~~~
 
 指针常驻但不包含规则正文；`hunyi/core` 等规则内容按触发读取。
+
+插件在宿主提供相应服务时（`ctx.inject(['skills'])` / `ctx.inject(['commands'])`）额外注册两个内嵌入口：
+
+- 运行时 skill `hunyi`：目录常驻，加载一次即可看到帮助、触发口令、共享 skill 与全部 CLI 子命令（install / init / setup / sync / review / upgrade / dashboard / audit import / tools / projects / principles / schedule / doctor）；运行 CLI 时直接在 bash 执行 `hunyi <子命令>`；若 PATH 中没有 `hunyi`，skill 会退回到 `node "$DSH_HUNYI_CLI" <子命令>` 或 `/hunyi <子命令>`，不需要搜索路径或源码。
+- `/hunyi [帮助|examples|<子命令> ...]` 斜杠命令：帮助/示例直接由 UI 展示；其它参数直接执行插件内置的 `dsh-hunyi/bin/hunyi.mjs` 并把输出返回 UI（不等模型、不消耗 token；stdin 关闭，未带 `--yes` 的写入类命令会按取消处理）。
+- shell 环境变量 `DSH_HUNYI_CLI`（通过 `ctx.shellEnv.register` 注入到 bash 工具）：指向插件内置 CLI 入口，PATH 未配置 `hunyi` 时可用 `node "$DSH_HUNYI_CLI" <子命令>` 运行任意子命令。
 
 ## MCP 连接
 
