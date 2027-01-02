@@ -21,7 +21,7 @@
 
 ## 2. 四条固化约定
 
-1. **入口只放 4 行指针，不放规则正文**：规则与状态以 MemPalace `hunyi/*` 为唯一事实源，按需读取 `hunyi/core`。
+1. **入口只放 5 行指针，不放规则正文**：规则与状态以 MemPalace `hunyi/*` 为唯一事实源，按需读取 `hunyi/core`。
 2. **只读白名单动态生成，但不能只信注解**：从 hub `tools/list` 的 `annotations.readOnlyHint === true` 生成；重复工具名/注解冲突拒绝更新，注解缺失归写入，关键写工具静态强制写入，写入集合优先；只读自动放行，写入/未知工具必须确认，白名单不可用时 fail-closed。适配器静态权限在确认后、写入前重读 hub 工具策略并比对指纹，变化即中止；`doctor` 报告 `stale`。
 3. **写入管理配置必须可回滚**：预览 → 一次确认 → 备份 → 原子写/宿主 API → 读回校验 → 回执；保留用户其他配置和已有规则。
 4. **能力声明诚实**：在 `doctor` 适配器清单里写清 `inject` / `mcp` / `gate` / `audit`，不把语言层提示包装成程序门禁。
@@ -63,7 +63,7 @@
 
 | agent | inject | mcp | gate | audit | 配置入口 |
 | --- | --- | --- | --- | --- | --- |
-| **dsh** | 插件 4 行指针 | `@deepseek-ai/dsh-mcp-client` | `tools/pre-execute` → `ask` | 本地 JSONL（仅元数据） | `cordis.patch.yml` |
+| **dsh** | 插件 5 行指针 | `@deepseek-ai/dsh-mcp-client` | `tools/pre-execute` → `ask` | 本地 JSONL（仅元数据） | `cordis.patch.yml` |
 | **OpenCode** | `AGENTS.md` 托管块 | `opencode.json(c)` `mcp.servers.mempalace` | `permissions`：`mempalace_* → ask` + 只读 `allow` | 本地 SQLite 会话元数据按需导入（`audit import`） | `AGENTS.md` + `opencode.json(c)` + `commands/hunyi.md` |
 | **SiYuan 智能体** | `data/ai/AGENTS.md` 托管块 | 内核 API 写入 `ai.mcp.servers` | `ai.agent.approvalPolicy`：写入 `confirm` + 只读 `allow` | 本地会话文件元数据按需导入（`audit import`） | `AGENTS.md` + 思源内核配置 |
 | 其他 MCP 客户端 | 按客户端能力 | 直连 `http://127.0.0.1:8765/mcp` | 由客户端权限/人工确认 | 按客户端能力 | 客户端自身 |

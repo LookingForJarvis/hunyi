@@ -76,7 +76,7 @@ node bin/hunyi doctor --profile desktop
 
 OpenCode 适配维护三部分：
 
-- `~/.config/opencode/AGENTS.md` 中带标记的托管块（4 行入口指针），不覆盖文件其他内容
+- `~/.config/opencode/AGENTS.md` 中带标记的托管块（5 行入口指针），不覆盖文件其他内容
 - `~/.config/opencode/opencode.json` 或 `opencode.jsonc`：缺失/不一致时补齐 `mcp.servers.mempalace`（remote，`http://127.0.0.1:8765/mcp`），并在 `permissions` 末尾追加 `mempalace_* → ask` 与只读工具 `allow`；保留其他配置字段（含其他 MCP 服务与密钥）；JSONC 采用局部改写并保留注释（被改写字段内部的注释会规范化）
 - `~/.config/opencode/commands/hunyi.md`：带 `hunyi:managed` 标记的 `/hunyi` 斜杠命令入口（路由到 `hunyi/core` 与共享 skill，不复制规则正文）
 
@@ -98,7 +98,7 @@ OpenCode 适配维护三部分：
 ./bin/hunyi setup siyuan --remove    # 移除托管块、MemPalace MCP 与受管审批覆盖
 ```
 
-- `data/ai/AGENTS.md` 追加 4 行托管块，保留原有规则
+- `data/ai/AGENTS.md` 追加 5 行托管块，保留原有规则
 - `ai.mcp.servers` 登记/更新 `mempalace` HTTP MCP
 - `ai.agent.approvalPolicy`：按 hub 工具策略（经安全分类的只读名单）设置只读工具 `allow`、写入工具 `confirm`，其他工具审批设置保留；思源 MCP 的 `trustToolAnnotations` 明确设为 `false`，不依赖思源侧注解信任
 - 策略一致性：确认后写入前重新读取 hub 工具策略，指纹变化则中止；`$DSH_HOME/hunyi/state/siyuan-adapter.json` 记录 `policyFingerprint`，变化后 `doctor` 报告 `stale`
@@ -256,7 +256,7 @@ node bin/hunyi doctor --apply                 # 确认后修复，保留备份�
 
 安装或更新后先退出并重新打开 dsh 桌面端，然后**新建会话**（旧会话可能没有新的入口指针）。
 
-插件会自动注入 4 行“浑仪”入口指针，并装配 MemPalace MCP 客户端。无需手动调用工具，直接对 agent 说触发口令即可：
+插件会自动注入 5 行“浑仪”入口指针（含“浑仪帮助”动作说明），并装配 MemPalace MCP 客户端。无需手动调用工具，直接对 agent 说触发口令即可：
 
 | 触发口令 | 用途 |
 | --- | --- |

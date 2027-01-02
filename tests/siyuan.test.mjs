@@ -226,7 +226,7 @@ test('runSetupSiyuan 预览/取消/确认/备份/写入/幂等/移除', async ()
   const block = inspectManagedBlock(agents)
   assert.equal(block.status, 'valid')
   assert.equal(block.inner, POINTER_TEXT)
-  assert.equal(block.inner.split('\n').length, 4)
+  assert.equal(block.inner.split('\n').length, 5)
 
   const conf = fx.getConf()
   const server = conf.ai.mcp.servers.find((item) => item.name === 'mempalace')

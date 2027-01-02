@@ -109,7 +109,7 @@ setup opencode（薄适配 + 写门禁）：
 
 setup siyuan（思源智能体薄适配 + 写门禁）：
   通过思源内核 API（运行中的思源）配置：
-  1. workspace/data/ai/AGENTS.md 的托管块（4 行入口指针，≤5 行）。
+  1. workspace/data/ai/AGENTS.md 的托管块（5 行入口指针，≤5 行）。
   2. ai.mcp.servers 登记 MemPalace HTTP MCP（trustToolAnnotations: false，不信任工具注解）。
   3. ai.agent.approvalPolicy：按安全分类后的 hub 只读名单设置只读工具 allow、写入工具 confirm。
   4. 确认后、写入前重读 hub 工具策略，指纹变化则中止；状态文件写入纳入事务，失败写失败回执。
@@ -161,7 +161,7 @@ doctor（只读自检 + 可选 apply）：
 
 在 dsh 会话中的触发口令：
   新建项目 / 更新项目 / 周回顾 / 给建议 / 浑仪帮助 / 浑仪升级
-  入口指针只有 4 行；规则正文在 MemPalace hunyi/*，按需读取。
+  入口指针只有 5 行；规则正文在 MemPalace hunyi/*，按需读取。
   OpenCode 可直接用 /hunyi 斜杠命令（由 hunyi setup opencode 管理）。
 
 使用示例：
