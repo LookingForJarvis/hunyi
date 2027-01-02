@@ -7,6 +7,13 @@ import { normalizeConfig, POINTER_TEXT } from './config.js'
 import { ensurePrivateDir, writePrivateFile } from './fs-util.js'
 import { createGate } from './gate.js'
 import { createHubClient } from './hub.js'
+import {
+  HUNYI_EXAMPLES_TEXT,
+  HUNYI_HELP_TEXT,
+  HUNYI_SKILL_CONTENT,
+  HUNYI_SKILL_DESCRIPTION,
+  HUNYI_SKILL_NAME,
+} from './help.js'
 import { hunyiStateDir, resolveDshHome } from './paths.js'
 import { WhitelistProvider } from './whitelist.js'
 
@@ -19,8 +26,47 @@ function writeWhitelistCache(stateDir, entry, logger) {
   }
 }
 
+function renderHunyiCommand(rawInput) {
+  const arg = String(rawInput || '').trim().toLowerCase()
+  if (!arg || arg === '帮助' || arg === 'help') return { kind: 'success', text: HUNYI_HELP_TEXT }
+  if (arg === 'examples' || arg === '示例') return { kind: 'success', text: HUNYI_EXAMPLES_TEXT }
+  return { kind: 'error', text: '用法：/hunyi [帮助|examples]；或在对话里直接说“浑仪帮助”。' }
+}
+
+function registerHelpSurfaces(ctx, logger) {
+  if (typeof ctx.inject !== 'function') return
+  try {
+    ctx.inject(['skills'], (scope) => {
+      scope.effect(() =>
+        scope.skills.register({
+          name: HUNYI_SKILL_NAME,
+          description: HUNYI_SKILL_DESCRIPTION,
+          source: 'dsh-hunyi',
+          content: HUNYI_SKILL_CONTENT,
+        }),
+      )
+    })
+  } catch (error) {
+    logger?.warn?.(`[hunyi] 注册内嵌 skill 失败：${error?.message || String(error)}`)
+  }
+  try {
+    ctx.inject(['commands'], (scope) => {
+      scope.effect(() =>
+        scope.commands.register({
+          name: 'hunyi',
+          description: '浑仪（Hunyi）帮助：能力、触发口令与常用命令示例',
+          input: { hint: '[帮助|examples]' },
+          handler: ({ rawInput }) => renderHunyiCommand(rawInput),
+        }),
+      )
+    })
+  } catch (error) {
+    logger?.warn?.(`[hunyi] 注册 /hunyi 命令失败：${error?.message || String(error)}`)
+  }
+}
+
 /**
- * 注册入口指针、写门禁与本地审计。
+ * 注册入口指针、内嵌帮助 skill 与 /hunyi 命令、写门禁与本地审计。
  * 任何对外部 hub 的访问都是非阻塞的；hub 离线不应阻止宿主启动。
  */
 export function applyHunyiPlugin(ctx, rawConfig = {}, deps = {}) {
@@ -72,6 +118,8 @@ export function applyHunyiPlugin(ctx, rawConfig = {}, deps = {}) {
       text: POINTER_TEXT,
     })
   }
+
+  registerHelpSurfaces(ctx, logger)
 
   if (config.gate.enabled || config.audit.enabled) {
     ctx.on('tools/pre-execute', (exec, next) => gate.preExecute(exec, next))

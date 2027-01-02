@@ -14,7 +14,7 @@
 - host-only bundle，无需构建工具：`package.json` 的 `dsh.bundle.patch` + ESM `index.js` 即可；`apply(ctx, config)` 入口，`inject` 声明依赖，配置用 `@deepseek-ai/schemastery` 校验。
 - 目标 dsh 版本先按 `0.4.0-rc.2` 验证；这是预发布版本，插件 API 可能变化，`doctor` 要记录宿主版本并检测漂移。
 
-## 入口指针
+## 入口指针与内嵌帮助
 
 `ctx.systemPrompt.section()` 注入不超过 5 行的指针，草稿如下：
 
@@ -22,10 +22,16 @@
 ## 浑仪
 规则与状态以 MemPalace `hunyi/*` 为唯一事实源；需要时先读 `hunyi/core`，按索引渐进展开。
 触发口令：新建项目、更新项目、周回顾、给建议、浑仪升级、浑仪帮助（工具维护：查工具/登记工具）。
+浑仪帮助：加载 `hunyi` skill 直接回答；不可用时读 `hunyi/core`；不执行 CLI、不写入。
 写入 MemPalace 前先预览并得到用户确认；不要复制规则正文，不要修改思源或配置文件。
 ~~~
 
 指针常驻但不包含规则正文；`hunyi/core` 等规则内容按触发读取。
+
+插件在宿主提供相应服务时（`ctx.inject(['skills'])` / `ctx.inject(['commands'])`）额外注册两个内嵌入口：
+
+- 运行时 skill `hunyi`：让“浑仪帮助”一次 skill 加载即可直接回答，不触发 MemPalace 工具链或 CLI 查找；其它触发口令仍按 `hunyi/core` 索引展开。
+- `/hunyi [帮助|examples]` 斜杠命令：由交互 UI 直接展示帮助文本，不进入模型消息，不消耗 token。
 
 ## MCP 连接
 

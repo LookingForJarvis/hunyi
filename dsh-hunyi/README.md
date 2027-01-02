@@ -142,9 +142,14 @@ dsh plugin --profile desktop remove dsh-hunyi
 
 ## 运行时行为
 
-### 入口指针
+### 入口指针与内嵌帮助
 
-`systemPrompt.section()` 注入 5 行指针（名称 `hunyi:pointer`，顺序 3050），不复制规则正文；含“浑仪帮助”动作说明，直接读 `hunyi/core` 回答，不依赖 CLI。
+`systemPrompt.section()` 注入 5 行指针（名称 `hunyi:pointer`，顺序 3050），不复制规则正文；含“浑仪帮助”动作说明：优先加载内嵌 `hunyi` skill 直接回答，不可用时读 `hunyi/core`，不执行 CLI。
+
+同时在宿主支持时注册两个内嵌入口（无需 CLI 或额外配置）：
+
+- 运行时 skill `hunyi`：出现在会话 skill 目录中；“浑仪帮助”只需一次 skill 加载即可回答能力、共享 skill、触发口令与示例，其它触发口令照常按 `hunyi/core` 渐进展开。
+- 斜杠命令 `/hunyi [帮助|examples]`：由 UI 直接展示帮助文本，不创建模型消息、不消耗 token。
 
 ### 写门禁
 
