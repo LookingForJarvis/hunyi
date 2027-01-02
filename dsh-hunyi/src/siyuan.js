@@ -668,7 +668,7 @@ export async function runSetupSiyuan(options = {}) {
 
   stdout.write(`思源适配工作空间：${paths.workspace}\n`)
   if (blockPlan.changed) {
-    stdout.write(`托管块操作：${remove ? '移除' : blockPlan.action === 'append' ? '追加' : '更新'}（${paths.agents}，指针 4 行，≤5 行）\n`)
+    stdout.write(`托管块操作：${remove ? '移除' : blockPlan.action === 'append' ? '追加' : '更新'}（${paths.agents}，指针 ${pointerText.split(/\r?\n/).length} 行，≤5 行）\n`)
     if (!remove) stdout.write(`${renderManagedBlock(pointerText)}\n`)
   } else {
     stdout.write('托管块：已是最新，无需修改。\n')

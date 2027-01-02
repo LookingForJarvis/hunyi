@@ -59,7 +59,7 @@ test('托管块追加/更新/移除只改标记区间且幂等', () => {
   const block = inspectManagedBlock(appended.content)
   assert.equal(block.status, 'valid')
   assert.equal(block.inner, POINTER_TEXT)
-  assert.equal(block.inner.split('\n').length, 4)
+  assert.equal(block.inner.split('\n').length, 5)
 
   const again = applyManagedBlock(appended.content)
   assert.equal(again.changed, false)
@@ -592,13 +592,13 @@ test('runSetupOpenCode 预览、确认、备份、写入托管块与写门禁、
   const block = inspectManagedBlock(afterAgents)
   assert.equal(block.status, 'valid')
   assert.equal(block.inner, POINTER_TEXT)
-  assert.equal(block.inner.split('\n').length, 4)
+  assert.equal(block.inner.split('\n').length, 5)
 
   const afterConfig = readConfig(paths)
   assert.equal(afterConfig.mcp.servers.mempalace.url, 'http://127.0.0.1:8765/mcp')
   assert.deepEqual(afterConfig.permissions, buildOpenCodeGateRules(READ_ONLY))
   const receipt = JSON.parse(readFileSync(applied.receipt, 'utf8'))
-  assert.equal(receipt.pointerLines, 4)
+  assert.equal(receipt.pointerLines, 5)
   assert.equal(receipt.gateChanged, true)
   assert.equal(receipt.readOnlyAllowCount, 3)
   assert.equal(receipt.mcpConfigured, true)
@@ -634,7 +634,7 @@ test('runSetupOpenCode 预览、确认、备份、写入托管块与写门禁、
 test('renderManagedBlock 指针不超过 5 行', () => {
   const block = renderManagedBlock()
   const inner = block.split('\n').slice(1, -1)
-  assert.equal(inner.length, 4)
+  assert.equal(inner.length, 5)
   assert.ok(inner.length <= 5)
 })
 

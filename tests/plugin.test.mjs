@@ -42,7 +42,7 @@ function createMockContext() {
 
 const wait = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms))
 
-test('applyHunyiPlugin 注入 4 行入口指针并注册门禁/审计', async () => {
+test('applyHunyiPlugin 注入 5 行入口指针（含浑仪帮助动作）并注册门禁/审计', async () => {
   const temp = mkdtempSync(path.join(os.tmpdir(), 'hunyi-plugin-'))
   const { ctx, sections, handlers, logs } = createMockContext()
   const hub = { async listTools() { return TOOLS } }
@@ -53,8 +53,10 @@ test('applyHunyiPlugin 注入 4 行入口指针并注册门禁/审计', async ()
   assert.equal(sections[0].name, 'hunyi:pointer')
   assert.equal(sections[0].order, 3050)
   assert.equal(sections[0].text, POINTER_TEXT)
-  assert.equal(sections[0].text.split('\n').length, 4)
+  assert.equal(sections[0].text.split('\n').length, 5)
   assert.ok(sections[0].text.split('\n').length <= 5)
+  assert.match(sections[0].text, /浑仪帮助：直接读 `hunyi\/core`/)
+  assert.match(sections[0].text, /不执行 CLI、不写入/)
   assert.ok(handlers.has('tools/pre-execute'))
   assert.ok(handlers.has('tools/result'))
   assert.ok(logs.info.some((line) => line.includes('[hunyi] loaded')))

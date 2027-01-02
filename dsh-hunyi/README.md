@@ -72,7 +72,7 @@ dsh plugin --profile desktop remove dsh-hunyi
 ./bin/hunyi setup siyuan --remove    # 移除托管块、MCP 与受管审批覆盖
 ```
 
-- `data/ai/AGENTS.md`：4 行入口指针托管块
+- `data/ai/AGENTS.md`：5 行入口指针托管块
 - `ai.mcp.servers`：登记/更新 `mempalace` HTTP MCP（`trustToolAnnotations: false`，不依赖思源侧注解信任）
 - `ai.agent.approvalPolicy`：只读工具 `allow`、写入工具 `confirm`（按安全分类后的 hub 只读名单），保留其他工具审批设置
 - 策略一致性：确认后、写入前重读 hub 工具策略，指纹变化则中止；状态文件记录 `policyFingerprint`，变化后 `doctor` 报告 `stale`；状态文件写入纳入事务，失败写失败回执并保留备份/恢复信息
@@ -144,7 +144,7 @@ dsh plugin --profile desktop remove dsh-hunyi
 
 ### 入口指针
 
-`systemPrompt.section()` 注入 4 行指针（名称 `hunyi:pointer`，顺序 3050），不复制规则正文。
+`systemPrompt.section()` 注入 5 行指针（名称 `hunyi:pointer`，顺序 3050），不复制规则正文；含“浑仪帮助”动作说明，直接读 `hunyi/core` 回答，不依赖 CLI。
 
 ### 写门禁
 

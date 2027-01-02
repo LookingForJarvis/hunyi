@@ -1325,7 +1325,7 @@ export async function runSetupOpenCode(options = {}) {
     stdout.write('仅修改托管块区间，不覆盖文件中的其他内容。\n')
     if (!remove) {
       const block = renderManagedBlock(pointerText)
-      stdout.write('\n将写入的托管块（指针 4 行，≤5 行）：\n')
+      stdout.write(`\n将写入的托管块（指针 ${pointerText.split(/\r?\n/).length} 行，≤5 行）：\n`)
       stdout.write(`${block}\n`)
     }
   } else {

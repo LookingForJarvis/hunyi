@@ -39,7 +39,7 @@ OpenCode 等入口只改带标记的托管块，不覆盖用户已有内容；�
 ### 已实现的 OpenCode 薄适配
 
 - 命令：`hunyi setup opencode`（预览 → 确认 → 备份 → 写入 → 读回）；`--dry-run` 只预览，`--remove` 移除托管块、受管 permissions 与托管 `/hunyi` 命令。
-- 托管块：`~/.config/opencode/AGENTS.md`，只改标记区间；指针与 dsh 入口指针一致（4 行，≤5 行），不复制规则正文。
+- 托管块：`~/.config/opencode/AGENTS.md`，只改标记区间；指针与 dsh 入口指针一致（5 行，≤5 行），不复制规则正文。
 - MCP：自动补齐/更新 `mcp.servers.mempalace`（remote，`http://127.0.0.1:8765/mcp`）；保留其他 MCP 服务与 headers/密钥。JSON 与 JSONC 均可自动改写；JSONC 用文本局部改写保留其余注释、格式与尾随逗号（被改写字段内部的注释会规范化）。
 - 写门禁：`opencode.json(c)` 的 `permissions` 末尾追加受管规则：`mempalace_* → ask`（覆盖全部 MemPalace MCP 工具），以及按安全分类后的 hub 只读工具名单生成的 `allow`（重复工具名/注解冲突拒绝更新、注解缺失归写入、关键写工具静态强制写入）。保留用户已有规则和其他配置字段。
 - 策略一致性：预览时读取 hub 工具策略，确认后、写入前再次读取并比对策略指纹；变化时中止写入并提示重新预览。`$DSH_HOME/hunyi/state/opencode-gate.json` 记录 `policyFingerprint`，后续工具策略变化时 `doctor` 报告 `stale`。
@@ -64,7 +64,7 @@ OpenCode 等入口只改带标记的托管块，不覆盖用户已有内容；�
 
 `hunyi setup siyuan`（需要思源桌面端正在运行）：
 
-- **指针**：只在 `workspace/data/ai/AGENTS.md` 追加 `<!-- hunyi:begin -->` / `<!-- hunyi:end -->` 的 4 行入口指针，不动原有规则。
+- **指针**：只在 `workspace/data/ai/AGENTS.md` 追加 `<!-- hunyi:begin -->` / `<!-- hunyi:end -->` 的 5 行入口指针，不动原有规则。
 - **MCP**：通过思源内核 API（`/api/setting/patch`）在 `ai.mcp.servers` 登记/更新 `mempalace` HTTP MCP（`http://127.0.0.1:8765/mcp`，`trustToolAnnotations: false`，不依赖思源侧注解信任），不直接改运行中的 `conf.json`。
 - **写门禁**：读取真实 MCP capabilities，按安全分类后的 hub 只读名单写 `ai.agent.approvalPolicy.overrides`：写入/未知工具 `default: confirm`，只读工具 `default: allow`；保留其他工具的审批设置。
 - **策略一致性**：预览时读取 hub 工具策略，确认后、写入前再次读取并比对策略指纹；变化时中止写入。`$DSH_HOME/hunyi/state/siyuan-adapter.json` 记录 `policyFingerprint`，变化后 `doctor` 报告 `stale`。
