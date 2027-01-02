@@ -256,7 +256,7 @@ node bin/hunyi doctor --apply                 # 确认后修复，保留备份�
 
 安装或更新后先退出并重新打开 dsh 桌面端，然后**新建会话**（旧会话可能没有新的入口指针）。
 
-插件会自动注入 5 行“浑仪”入口指针（含“浑仪帮助”动作说明），并注册内嵌 `hunyi` skill 与 `/hunyi [帮助|examples]` 斜杠命令（直接展示帮助，不创建模型消息），同时装配 MemPalace MCP 客户端。无需手动调用工具，直接对 agent 说触发口令即可：
+插件会自动注入 5 行“浑仪”入口指针，并注册内嵌 `hunyi` skill（含帮助、触发口令与全部 CLI 子命令用法）、`/hunyi [帮助|examples|<子命令> ...]` 斜杠命令（直接展示结果，不创建模型消息；支持直接执行 `doctor`、`tools check`、`projects check` 等任意 hunyi 子命令）以及 `DSH_HUNYI_CLI` 环境变量（bash 中 `hunyi` 不可用时用 `node "$DSH_HUNYI_CLI" <子命令>` 直接运行），同时装配 MemPalace MCP 客户端。无需手动调用工具，直接对 agent 说触发口令或执行 `hunyi <子命令>` 即可：
 
 | 触发口令 | 用途 |
 | --- | --- |
